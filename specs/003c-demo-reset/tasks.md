@@ -66,7 +66,7 @@ Rules for every task:
 
     The existing scheduler and service tests pass unchanged, and all quality checks are green.
 
-- [ ] **T6. The reset transaction.**
+- [x] **T6. The reset transaction.**
   - Make `apply_seed_plan` return `SeedResult(seeded_ids, changed_ids)`, while `seed_at_startup` keeps returning every seeded id.
   - Add `run_reset_transaction` and `load_last_completed_slot` in `app/services/demo_reset.py` (plan §7.3).
   - Tests first in `tests/test_demo_reset.py` (SQLite).

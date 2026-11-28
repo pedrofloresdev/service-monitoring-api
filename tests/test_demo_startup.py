@@ -144,10 +144,10 @@ class TestSeedAtStartup:
 
         real_apply = demo_seeding.apply_seed_plan
 
-        def apply_then_fail(db: Session, config: DemoConfig) -> list[int]:
-            real_apply(db, config)
+        def apply_then_fail(db: Session, config: DemoConfig) -> demo_seeding.SeedResult:
+            result = real_apply(db, config)
             boom()
-            return []
+            return result
 
         monkeypatch.setattr(demo_seeding, "apply_seed_plan", apply_then_fail)
         with pytest.raises(RuntimeError):

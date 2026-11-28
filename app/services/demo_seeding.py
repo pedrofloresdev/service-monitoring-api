@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -60,10 +61,19 @@ def _apply_fields(service: Service, seed: SeedDefinition) -> None:
     service.origin = ServiceOrigin.SEEDED.value
 
 
-def apply_seed_plan(db: Session, config: DemoConfig) -> list[int]:
+@dataclass(frozen=True)
+class SeedResult:
+    seeded_ids: list[int]  # every seeded service (003a RF-8: all get a first check at startup)
+    changed_ids: list[int]  # created, adopted from another origin, or reactivated (003c RF-5)
+    created: int
+    adopted: int
+    demoted: int
+
+
+def apply_seed_plan(db: Session, config: DemoConfig) -> SeedResult:
     """Create, adopt and demote in the caller's transaction, without committing (RF-5, RF-6).
 
-    Metrics are never touched (RF-9). Returns the ids of every seeded service.
+    Metrics are never touched (RF-9).
     """
     rows = {service.id: service for service in db.query(Service)}
     plan = plan_seeding([StoredService(s.id, s.url, s.origin) for s in rows.values()], config.seeds)
@@ -75,8 +85,12 @@ def apply_seed_plan(db: Session, config: DemoConfig) -> list[int]:
         _apply_fields(service, seed)
         db.add(service)
         created.append(service)
+    changed: list[int] = []
     for service_id, seed in plan.adoptions:
-        _apply_fields(rows[service_id], seed)
+        row = rows[service_id]
+        if row.origin != ServiceOrigin.SEEDED.value or not row.is_active:
+            changed.append(service_id)
+        _apply_fields(row, seed)
     for service_id in plan.demotions:
         rows[service_id].origin = ServiceOrigin.ORDINARY.value
     db.flush()
@@ -86,7 +100,14 @@ def apply_seed_plan(db: Session, config: DemoConfig) -> list[int]:
         len(plan.adoptions),
         len(plan.demotions),
     )
-    return sorted([s.id for s in created] + [service_id for service_id, _ in plan.adoptions])
+    created_ids = [s.id for s in created]
+    return SeedResult(
+        seeded_ids=sorted(created_ids + [service_id for service_id, _ in plan.adoptions]),
+        changed_ids=sorted(created_ids + changed),
+        created=len(plan.creates),
+        adopted=len(plan.adoptions),
+        demoted=len(plan.demotions),
+    )
 
 
 def seed_at_startup(
@@ -94,4 +115,4 @@ def seed_at_startup(
 ) -> list[int]:
     """Apply the seed plan in one transaction; any failure commits nothing (RF-5, RF-7)."""
     with session_factory() as db, db.begin():
-        return apply_seed_plan(db, config)
+        return apply_seed_plan(db, config).seeded_ids
