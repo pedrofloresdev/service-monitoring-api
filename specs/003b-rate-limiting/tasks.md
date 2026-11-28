@@ -74,7 +74,7 @@ Rules for every task:
 
     All quality checks are green.
 
-- [ ] **T6. Per-client cap in the write flows.**
+- [x] **T6. Per-client cap in the write flows.**
   - In `app/services/service_writes.py` (plan §7.3):
     - add the per-client check between the global and per-host caps, both first and in the atomic re-check;
     - record attribution after the commit inside the step;

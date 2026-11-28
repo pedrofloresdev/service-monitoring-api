@@ -21,6 +21,7 @@ from app.core import demo_settings
 from app.core.demo_settings import DemoConfig
 from app.db.models.services import Service, ServiceOrigin
 from app.schemas.services import ServiceCreate, ServiceUpdate
+from app.services import demo_attribution
 from app.services.demo_rules import (
     cap_host,
     global_cap_reached,
@@ -33,7 +34,10 @@ SEEDED_MESSAGE = "Seeded demo services cannot be changed."
 ORDINARY_MESSAGE = "This service cannot be changed while demo mode is on."
 # Transaction-level advisory lock that serializes the demo cap step across processes (D4).
 _CAP_LOCK_KEY = zlib.crc32(b"service-monitoring-api:demo-caps")
-_cap_thread_lock = threading.Lock()  # for databases without advisory locks (SQLite tests)
+# Serializes the cap step within the process: the in-memory per-client attribution (spec 003b
+# RF-9) and databases without advisory locks (SQLite tests).
+_cap_process_lock = threading.Lock()
+CLIENT_CAP_MESSAGE = "Demo limit reached: at most {cap} visitor services per client."
 
 
 class ServiceNotFound(Exception):
@@ -75,19 +79,13 @@ def cap_guard(db: Session, active: bool) -> Iterator[None]:
     if not active:
         yield
         return
-    if db.get_bind().dialect.name == "postgresql":
-        db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _CAP_LOCK_KEY})
+    with _cap_process_lock:  # always first, then the database lock: one order everywhere
+        if db.get_bind().dialect.name == "postgresql":
+            db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _CAP_LOCK_KEY})
         try:
             yield
         except BaseException:
             db.rollback()  # also releases the transaction-level lock
-            raise
-        return
-    with _cap_thread_lock:
-        try:
-            yield
-        except BaseException:
-            db.rollback()
             raise
 
 
@@ -117,9 +115,19 @@ def _check_host_cap(
         )
 
 
-def _check_create_caps(db: Session, demo: DemoConfig, host: str | None) -> None:
+def _check_client_cap(client: str | None) -> None:
+    """Spec 003b RF-9: at most the per-client cap of visitor services attributed to a client."""
+    rate = demo_settings.rate_config
+    store = demo_attribution.attribution
+    if rate is None or store is None or client is None:
+        return
+    if store.count(client) >= rate.per_client_cap:
+        raise DemoCapReached(CLIENT_CAP_MESSAGE.format(cap=rate.per_client_cap))
+
+
+def _check_create_caps(db: Session, demo: DemoConfig, host: str | None, client: str | None) -> None:
     _check_global_cap(db, demo)
-    # Spec 003b inserts its per-client cap check here (RF-16 order).
+    _check_client_cap(client)  # spec 003b, in the 003a RF-16 order
     _check_host_cap(db, demo, host, exclude_id=None)
 
 
@@ -160,7 +168,7 @@ def get_service_or_404(db: Session, service_id: int) -> Service:
     return service
 
 
-def create_service(db: Session, payload: ServiceCreate) -> Service:
+def create_service(db: Session, payload: ServiceCreate, client: str | None = None) -> Service:
     demo = demo_settings.demo_config
     url = str(payload.url)
     data: dict[str, Any] = payload.model_dump()
@@ -171,7 +179,7 @@ def create_service(db: Session, payload: ServiceCreate) -> Service:
             data["check_interval"] = demo.min_interval  # RF-12
         elif payload.check_interval < demo.min_interval:
             raise DemoIntervalTooLow(payload.check_interval, demo.min_interval)  # RF-13
-        _check_create_caps(db, demo, host)  # before any DNS lookup (RF-16)
+        _check_create_caps(db, demo, host, client)  # before any DNS lookup (RF-16)
         data["origin"] = ServiceOrigin.VISITOR.value
     # Spec 002: an unsafe URL is a 422 even if it already exists, so before the duplicate.
     ensure_registration_allowed(payload.url.host, payload.submitted_url)
@@ -179,10 +187,13 @@ def create_service(db: Session, payload: ServiceCreate) -> Service:
         raise DuplicateUrl
     with cap_guard(db, active=demo is not None):
         if demo is not None:
-            _check_create_caps(db, demo, host)  # atomic re-check (RF-15)
+            _check_create_caps(db, demo, host, client)  # atomic re-check (RF-15), same order
         service = Service(**data)
         db.add(service)
         _commit_or_duplicate(db, url, exclude_id=None)
+        store = demo_attribution.attribution
+        if demo is not None and store is not None and client is not None:
+            store.record(service.id, client)  # inside the step, only after the commit (003b)
     db.refresh(service)
     return service
 
@@ -228,7 +239,12 @@ def update_service(db: Session, service_id: int, payload: ServiceUpdate) -> Serv
 
 def delete_service(db: Session, service_id: int) -> None:
     service = get_service_or_404(db, service_id)
-    if demo_settings.demo_config is not None:
+    demo = demo_settings.demo_config
+    if demo is not None:
         _ensure_changeable(service)  # RF-10, RF-11
-    db.delete(service)
-    db.commit()
+    with cap_guard(db, active=demo is not None):  # serialized like a create (003b RF-10)
+        db.delete(service)
+        db.commit()
+        store = demo_attribution.attribution
+        if demo is not None and store is not None:
+            store.remove(service_id)

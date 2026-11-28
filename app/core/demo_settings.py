@@ -102,6 +102,8 @@ class DemoConfigError(Exception):
 
 # Set once at startup while demo mode is on; None means demo mode is off.
 demo_config: DemoConfig | None = None
+# Spec 003b: set at startup while demo mode is on (the per-client cap reads it).
+rate_config: RateConfig | None = None
 
 
 def _number(
