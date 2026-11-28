@@ -52,7 +52,7 @@ Rules for every task:
 
     All quality checks are green.
 
-- [ ] **T4. The middleware.** Write `tests/test_rate_middleware.py` first, then `app/services/rate_middleware.py` (plan §7.1, §7.4). Register it in `app/main.py` after the write gate. RF-4, RF-6, RF-7, RF-8, RF-12, RF-13, RF-14
+- [x] **T4. The middleware.** Write `tests/test_rate_middleware.py` first, then `app/services/rate_middleware.py` (plan §7.1, §7.4). Register it in `app/main.py` after the write gate. RF-4, RF-6, RF-7, RF-8, RF-12, RF-13, RF-14
   - Done when the tests show, with injected client addresses and clock:
     - The exact 429 body and `Retry-After`, and a `HEAD` 429 with no body.
     - Liveness is never counted, and docs, unknown paths and `OPTIONS` are counted.

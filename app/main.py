@@ -16,6 +16,7 @@ from app.services import demo_gate, demo_reset
 from app.services.demo_gate import DemoWriteGateMiddleware, WriteGate
 from app.services.demo_reset import ResetCoordinator, load_last_completed_slot
 from app.services.demo_seeding import seed_at_startup, validate_seed_urls
+from app.services.rate_middleware import RateLimitMiddleware
 from app.services.url_safety import UnsafeDestinationError
 from app.workers.demo_jobs import start_demo_jobs, stop_demo_jobs
 from app.workers.scheduler import start_scheduler, stop_scheduler
@@ -80,8 +81,9 @@ async def unsafe_destination_handler(request: Request, exc: UnsafeDestinationErr
 
 
 # Spec 003c RF-7: holds writes during a demo reset; passes everything through otherwise.
-# Spec 003b adds its rate-limit middleware after this line, so it runs first.
 app.add_middleware(DemoWriteGateMiddleware)
+# Spec 003b RF-7: added last, so it is outermost and a 429 comes before everything else.
+app.add_middleware(RateLimitMiddleware)
 
 app.include_router(services.router, prefix=V1_PREFIX)
 app.include_router(metrics.router, prefix=V1_PREFIX)
