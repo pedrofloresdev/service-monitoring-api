@@ -28,7 +28,7 @@ Rules for every task:
 
     The `.env.example` test passes, and all quality checks are green.
 
-- [ ] **T2. Pure rules, test first.** Write `tests/test_rate_rules.py` first, then `app/services/rate_rules.py` (plan §6): `classify`, `strip_zone`, `parse_forwarded_entry`, `select_forwarded`, `client_key`, `prune`, `retry_after`, `exceeded_message`. RF-4, RF-6, RF-8, RNF-4
+- [x] **T2. Pure rules, test first.** Write `tests/test_rate_rules.py` first, then `app/services/rate_rules.py` (plan §6): `classify`, `strip_zone`, `parse_forwarded_entry`, `select_forwarded`, `client_key`, `prune`, `retry_after`, `exceeded_message`. RF-4, RF-6, RF-8, RNF-4
   - Done when the tests failed first and pass after, covering:
     - **Classification:** `/health` with any method, `/health/`, `/Health`, `/health` with a query string, docs, unknown paths, `HEAD`, `OPTIONS`, and each write method.
     - **Entry parsing:** IPv4 with and without a port, bracketed IPv4 (invalid), IPv6 bare and bracketed with and without a port, an unbracketed IPv6 with a port (invalid), an embedded dotted quad, uppercase hex, leading zeros, ports `0`, `08080`, `65536` and an empty port, a zone ID, and garbage.
