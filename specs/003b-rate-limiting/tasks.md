@@ -1,6 +1,6 @@
 # 003b - Demo mode: rate limiting and client identification — tasks
 
-Status: draft (awaiting approval)
+Status: approved (2026-11-28)
 Spec: `spec.md` (approved) · Plan: `plan.md` (approved 2026-11-28)
 
 Rules for every task:
