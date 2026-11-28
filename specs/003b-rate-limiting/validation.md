@@ -1,6 +1,6 @@
 # Validation - 003b Demo mode: rate limiting and client identification
 
-**Verdict: PENDING CI and `/sdd-validate`.**
+**Verdict: PENDING `/sdd-validate`.** CI is green on PR #11.
 
 Local evidence was collected on 2026-11-28 on WSL2, with Python 3.11, Docker and PostgreSQL 15.19. `/sdd-validate` re-runs everything rather than trusting this file.
 
@@ -30,7 +30,7 @@ Commits:
 | The per-client cap returns its 409 in the 003a RF-16 order and is released on delete and after a committed reset | PASS | `TestPerClientCap` covers the boundary, other clients, global first, per-client before per-host, the re-check in the atomic step and no client key. `TestAttributionChanges` covers recording only on a committed create, removal on a delete (even by another client), a failed delete, updates and the route path. `TestAttributionOnReset` covers a committed reset clearing attribution and a failed one keeping it. PostgreSQL: `test_concurrent_creates_from_one_client_never_exceed_the_per_client_cap`, mutation-checked: without the process lock in `cap_guard` it fails. Compose: two creates got 201, the third got 409 `Demo limit reached: at most 2 visitor services per client.`, then a delete got 204 and a create got 201 |
 | With demo mode on, the server runs with forwarding-header handling disabled and access logging disabled (through 003d's start command) | PASS | `test_serve.py::test_steps_in_order_with_demo_options` asserts `proxy_headers False` and `access_log False`, while demo-off options are unchanged. Compose: no uvicorn request lines in the container log, and no client address logged |
 | With demo mode off, all existing tests pass unchanged and the API schema document is identical | PASS | The full suite passes (983 tests), and the OpenAPI snapshot test passes. The create route gained a `Request` parameter, which doesn't change the schema |
-| The RNF-5 benchmarks are measured and recorded. The docs are updated per RF-15. The quality gates are green in CI | PASS (local), PENDING (CI) | `python -m tools.rate_benchmark` (two runs): the limit check took 8.3 µs and 8.5 µs per request at the 95th percentile (target under 1 ms); 10,000 clients with full default windows used 34.9 MB (target under 50 MB); after the windows passed and a sweep, 0 clients were tracked. Docs: `docs/architecture.md` §10 (pointers from §7, §8 and §9; trade-offs moved to §11), `docs/SPEC.md`, the README "Rate limits" section with the updated demo note, and `.env.example`. Local checks: listed below |
+| The RNF-5 benchmarks are measured and recorded. The docs are updated per RF-15. The quality gates are green in CI | PASS | `python -m tools.rate_benchmark` (two runs): the limit check took 8.3 µs and 8.5 µs per request at the 95th percentile (target under 1 ms); 10,000 clients with full default windows used 34.9 MB (target under 50 MB); after the windows passed and a sweep, 0 clients were tracked. Docs: `docs/architecture.md` §10 (pointers from §7, §8 and §9; trade-offs moved to §11), `docs/SPEC.md`, the README "Rate limits" section with the updated demo note, and `.env.example`. Local checks: listed below. CI run 46203196646 on PR #11 is green |
 
 ### Evidence for the first criterion
 
@@ -69,7 +69,7 @@ Commits:
 | RNF-4 | PASS | `rate_rules` is pure and its tests were written first (76 tests); the injected clock is used throughout |
 | RNF-5 | PASS | Benchmark above |
 | RNF-6 | PASS | Options are set in `app/serve.py`'s `demo_server_options` (003d's single place) |
-| RNF-7 | PASS (local), PENDING (CI) | `ruff check .` is clean and `ruff format --check .` reports 131 files formatted. `mypy` finds no issues in 85 files. `pytest`: 983 passed, coverage at or above the floor. `pytest -m postgres --no-cov`: 42 passed |
+| RNF-7 | PASS | CI run 46203196646 on PR #11: all five checks pass (lint, format, typecheck, test, migrations). Local: `ruff check .` is clean and `ruff format --check .` reports 131 files formatted. `mypy` finds no issues in 85 files. `pytest`: 983 passed, coverage at or above the floor. `pytest -m postgres --no-cov`: 42 passed |
 | RNF-8 | PASS | Each listed item maps to the tests above |
 
 ## Notes
@@ -82,5 +82,6 @@ Commits:
 
 ## Pending
 
-1. Push and open the PR (owner confirmation); CI green; tick T9.
-2. `/sdd-validate 003b-rate-limiting`.
+1. `/sdd-validate 003b-rate-limiting`.
+
+Done: PR #11 opened with the owner's confirmation; CI run 46203196646 green (all five checks); T9 ticked.

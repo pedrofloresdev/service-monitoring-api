@@ -118,7 +118,7 @@ Rules for every task:
     - `python -m tools.rate_benchmark` reports the p95 per-request time (target under 1 ms), memory growth for 10,000 clients (target under 50 MB), and the limiter empty after the windows. The results are recorded for T9;
     - the default suite and the quality checks are green.
 
-- [ ] **T9. Docs, manual run, validation.** Update:
+- [x] **T9. Docs, manual run, validation.** Update:
   - `docs/architecture.md`: new §10 "Rate limiting and client identification (spec 003b)", pointers from §7, §8 and §9, and the trade-offs moved to §11;
   - `docs/SPEC.md`: a scope line;
   - `README.md`: a "Rate limits" summary with the settings, the proxy setup and health probes, and an updated deployment note;
