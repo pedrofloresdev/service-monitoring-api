@@ -41,7 +41,7 @@ Rules for every task:
 
     The existing monitor tests pass unchanged, and all quality checks are green.
 
-- [ ] **T4. Write gate and stop flag.** Write `tests/test_demo_gate.py` first, then `app/services/demo_gate.py` (`WriteGate`, `DemoWriteGateMiddleware`; plan §7.7) and, in `app/core/runtime.py`, `stopping` and `wrap_stop_signals()`. Register the middleware in `app/main.py`; it passes through without a coordinator. RF-7, RF-13
+- [x] **T4. Write gate and stop flag.** Write `tests/test_demo_gate.py` first, then `app/services/demo_gate.py` (`WriteGate`, `DemoWriteGateMiddleware`; plan §7.7) and, in `app/core/runtime.py`, `stopping` and `wrap_stop_signals()`. Register the middleware in `app/main.py`; it passes through without a coordinator. RF-7, RF-13
   - Done when the tests show, using an injected waiter:
     - writes pass while the gate is open, and non-writes pass while it is closed;
     - a held write proceeds when the gate opens;
