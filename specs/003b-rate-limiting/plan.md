@@ -1,6 +1,6 @@
 # 003b - Demo mode: rate limiting and client identification — technical plan
 
-Status: draft (awaiting approval)
+Status: approved (2026-11-28; no ask-first approvals needed)
 Spec: `specs/003b-rate-limiting/spec.md` (approved 2026-11-24; no open questions)
 Base: branch `feature/003b-rate-limiting`, from `master` at `49c60d7` (003a, 003d and 003c merged)
 
