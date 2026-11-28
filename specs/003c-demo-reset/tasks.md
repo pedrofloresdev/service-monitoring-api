@@ -1,6 +1,6 @@
 # 003c - Demo mode: periodic reset and notice — tasks
 
-Status: draft (awaiting approval)
+Status: approved (2026-11-28)
 Spec: `spec.md` (approved) · Plan: `plan.md` (approved 2026-11-28, including §12)
 
 Rules for every task:
