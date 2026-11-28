@@ -27,7 +27,7 @@ Rules for every task:
     - Settings tests cover the defaults, each range, the anchor format (`00:00`, `23:59`, `24:00`, `7:00`, `07:0`, `07:00 `), and one combined error with 003a and 003d errors. 003d's start command reports 003c errors (`test_serve.py`).
     - The `.env.example` test passes, and all quality checks are green.
 
-- [ ] **T2. The `demo_state` table.** Create the Alembic revision with `alembic revision`, the `DemoState` model and its metadata import (plan §3, §4.2), plus `tests/postgres/test_demo_state_migration.py`. RNF-2
+- [x] **T2. The `demo_state` table.** Create the Alembic revision with `alembic revision`, the `DemoState` model and its metadata import (plan §3, §4.2), plus `tests/postgres/test_demo_state_migration.py`. RNF-2
   - Done when:
     - `python -m tools.schema_check` reports no differences.
     - The migration test passes: upgrade from `30fbc6a1211a`, a second row rejected by `ck_demo_state_single_row`, `timestamptz` stored, and the downgrade drops the table.

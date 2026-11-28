@@ -20,6 +20,7 @@ from sqlalchemy.orm import sessionmaker  # noqa: E402
 from sqlalchemy.pool import StaticPool  # noqa: E402
 
 from app.db.base import Base  # noqa: E402
+from app.db.models.demo_state import DemoState  # noqa: E402, F401  (registers the table)
 from app.db.models.metrics import Metric  # noqa: E402
 from app.db.models.services import Service  # noqa: E402
 from app.db.session import get_db  # noqa: E402
