@@ -14,7 +14,7 @@ Base: branch `feature/003c-demo-reset`, from `master` at `f061373` (003a and 003
 | APScheduler `BackgroundScheduler(job_defaults=..., executors=...)` | Accepts `misfire_grace_time`, `coalesce=True`, `max_instances=1` and its own thread pool | The demo jobs get their own scheduler: grace = poll interval, coalesced, 2 workers (RF-6, S5) |
 | Starlette 1.10 / FastAPI 0.135.1 | A pure ASGI middleware can `await` without occupying a threadpool worker; sync routes run in the threadpool | The write gate is a pure ASGI middleware (not `BaseHTTPMiddleware`), so a waiting write costs no request worker (RF-7, S1) |
 | `apply_seed_plan` (003a) | Returns every seeded id: created and adopted, including rows that were already seeded | A reset needs only the ids **created, adopted from another origin, or reactivated** for first checks (RF-5, S12). `apply_seed_plan` will return both lists (§3) |
-| PostgreSQL documentation, to verify on a real server in T1 (Docker was unreachable while writing this plan) | `SET LOCAL statement_timeout` and `SET LOCAL idle_in_transaction_session_timeout` apply until the end of the current transaction. A statement over the limit fails with SQLSTATE `57014` (`query_canceled`). An idle-in-transaction timeout terminates the session (`25P03`), so the next call fails with a connection error. A metric insert for a service row that another transaction is deleting waits for that transaction, then fails its foreign key (`23503`) after the commit | The reset uses both `SET LOCAL` statements at the start of its transaction (RF-8, S4). The check job catches the foreign-key failure as RF-10. T1 measures all of this on PostgreSQL 15 and adjusts the plan if needed |
+| PostgreSQL 15.19 (verified 2026-11-28, scratch database, dropped) | `SET LOCAL statement_timeout = '1s'` and `SET LOCAL idle_in_transaction_session_timeout = '1s'` both read `1s` inside the transaction and revert to `0` in the next one. `pg_sleep(3)` fails after 1.0 s with `QueryCanceled`, SQLSTATE `57014`, "canceling statement due to statement timeout". A transaction idle for 2 s with a 1 s idle timeout: the next call raises `OperationalError: server closed the connection unexpectedly` (no SQLSTATE on the client) and the connection is closed. A metric insert for a service row that an open transaction has deleted **waits**, then fails with `ForeignKeyViolation`, SQLSTATE `23503`, right after that transaction commits (0.99 s in the probe). A `timestamptz` value reads back as an aware `datetime` in the **session's** time zone (here `-06:00`) | The reset uses both `SET LOCAL` statements at the start of its transaction (RF-8, S4). Reasons: `57014` → `statement timeout`; a closed connection during the reset → `stalled in transaction` (the idle timeout). The check job treats `23503` on commit as "service gone" (RF-10). Values read from `demo_state` always go through `as_utc` (§6) |
 
 ## 2. Approach
 
@@ -108,7 +108,7 @@ Collaborators, all injected: `clock() -> datetime` (aware UTC), `session_factory
 | Write while the gate is closed and `max_waiting_writes` are already waiting, or the write wait ends with the gate still closed, or the process is stopping | `503`, header `Retry-After: <write_wait_seconds>`, body `{"detail": "Demo reset in progress. Retry in a few seconds."}`. Not processed |
 | `GET /`, demo mode on | Existing fields plus `"demo_notice": "Demo data resets every 24 hours."` (`... every 1 hour.` when N = 1) and `"next_reset_at": "2026-11-29T00:00:00Z"` |
 | Reset committed | INFO `Demo reset completed for slot <iso>: <v> visitor service(s) and <m> check(s) deleted; seeds: <c> created, <a> adopted` |
-| Reset failed | ERROR `Demo reset for slot <iso> failed (<reason>); retrying at <iso>`, where `<reason>` is `writes still in progress after <n> s`, `statement timeout`, `exceeded <n> s`, `demo lock not confirmed`, or the error class |
+| Reset failed | ERROR `Demo reset for slot <iso> failed (<reason>); retrying at <iso>`, where `<reason>` is `writes still in progress after <n> s`, `statement timeout`, `exceeded <n> s`, `stalled in transaction`, `demo lock not confirmed`, or the error class |
 | Reconciliation failed | ERROR `Schedule reconciliation failed; retrying at every poll` |
 | Clock moved back | WARNING `Last completed demo reset slot <iso> is later than now; replacing it with <iso> without resetting` |
 | Check result for a deleted service | WARNING `Service <id> no longer exists; check result not stored` |
@@ -211,7 +211,7 @@ run_reset_transaction(db, demo, slot, max_seconds, lock_check, monotonic):
   db.commit()                                                   # data + slot together, or neither
   return counts(m, v, seed), seed.changed_ids
 ```
-- **Timeouts:** a statement over the limit raises an `OperationalError` with SQLSTATE 57014, which is reported as `statement timeout`. Any error rolls back (the session closes).
+- **Timeouts:** a statement over the limit raises `QueryCanceled` (SQLSTATE 57014), reported as `statement timeout`. A stall ended by the idle-in-transaction timeout surfaces as a closed connection, reported as `stalled in transaction`. Any error rolls back (the session closes).
 - **The bound:** each statement takes under `max_seconds`, and nothing new starts after `max_seconds`, so the database is held for under 2 × `max_seconds` (RF-8). The idle-in-transaction timeout also rolls back a stall between statements on the server side, even if the process hangs.
 - **No other interruption:** nothing else interrupts a reset. 003d's exit on lock loss closes the connection, and PostgreSQL rolls back.
 
@@ -335,7 +335,7 @@ Tests are written first for the rules, the gate core and the coordinator. Time-b
 
 | Risk | Mitigation |
 |---|---|
-| PostgreSQL facts in §1 come from the documentation (Docker was unreachable while writing) | T1 verifies them on PostgreSQL 15 first: `SET LOCAL` scope, SQLSTATEs 57014 and 25P03, and the FK wait-then-fail of a concurrent metric insert. The plan is adjusted if needed |
+| PostgreSQL facts in §1 | Verified on PostgreSQL 15.19 before approval (§1); one detail changed the plan: an idle-in-transaction stall surfaces as a closed connection, not a SQLSTATE, and is reported as `stalled in transaction` |
 | Wrapping uvicorn's signal handlers relies on uvicorn's current behaviour (handlers installed before the lifespan) | Verified in §1 for 0.42.0, which is pinned in `requirements.txt`. A test asserts the wrapper calls the previous handler; the manual compose run checks `docker stop` during a held write |
 | `asyncio.Event` touched from the reset thread | Only via `loop.call_soon_threadsafe`; the counters are guarded by a `threading.Lock`; waiters re-check the state under the lock after every wake-up |
 | A reconciliation failing repeatedly | Logged at every poll; checks of correct jobs keep running; the gate never stays closed (N10) |
