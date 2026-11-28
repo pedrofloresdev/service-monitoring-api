@@ -111,7 +111,7 @@ Rules for every task:
     - Demo mode off: no coordinator, no demo jobs, and the stored slot kept.
     - The OpenAPI snapshot is unchanged, and all quality checks are green.
 
-- [ ] **T9. PostgreSQL tests and the benchmark.**
+- [x] **T9. PostgreSQL tests and the benchmark.**
   - Add `tests/postgres/test_demo_reset.py` (plan §10, PostgreSQL column).
   - Add `tools/reset_benchmark.py` (plan D10).
 
