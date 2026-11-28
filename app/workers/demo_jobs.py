@@ -8,6 +8,7 @@ up to one poll interval late still runs, and several late runs of a job collapse
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -82,3 +83,28 @@ def stop_demo_jobs() -> None:
         demo_scheduler.shutdown(wait=False)  # never waits for a running reset (RF-13)
         logger.info("Demo jobs stopped")
     demo_scheduler = None
+
+
+SWEEP_JOB = "demo_rate_sweep"
+
+
+def add_sweep_job(sweep: Callable[[], object], seconds: int) -> None:
+    """Spec 003b RF-11: drop idle rate-limit counters every general window.
+
+    A failing sweep is logged and never affects requests.
+    """
+    if demo_scheduler is None:
+        return
+
+    def run() -> None:
+        try:
+            sweep()
+        except Exception:
+            logger.exception("Rate limiter sweep failed")
+
+    demo_scheduler.add_job(
+        run,
+        IntervalTrigger(seconds=seconds, timezone=UTC),
+        id=SWEEP_JOB,
+        replace_existing=True,
+    )

@@ -94,7 +94,7 @@ Rules for every task:
 
     The existing 003a tests pass, and all quality checks are green.
 
-- [ ] **T7. Wiring: lifespan, reset hook and sweep job.** In `app/main.py`'s lifespan (plan §2.7):
+- [x] **T7. Wiring: lifespan, reset hook and sweep job.** In `app/main.py`'s lifespan (plan §2.7):
   - build the limiter and the attribution store, and publish them;
   - register `attribution.clear` on the coordinator's `on_committed`;
   - add `add_sweep_job` to `app/workers/demo_jobs.py`;

@@ -573,3 +573,33 @@ class TestNotice:
         assert h.coordinator.notice(NOW)["next_reset_at"] == "2026-11-28T15:10:00Z"
         h.coordinator.state = "running"
         assert h.coordinator.notice(NOW)["next_reset_at"] == "2026-11-28T15:00:00Z"
+
+
+# ---------------------------------------------------------------------------
+# Spec 003b RF-10: a committed reset clears attribution; a failed one doesn't
+# ---------------------------------------------------------------------------
+
+from app.services.demo_attribution import Attribution  # noqa: E402
+
+
+class TestAttributionOnReset:
+    def test_committed_reset_clears_attribution(
+        self, factory: sessionmaker[Session], demo_data: dict[str, int]
+    ) -> None:
+        h = _harness(factory, last=None)
+        store = Attribution()
+        store.record(demo_data["visitor_1"], "203.0.113.1")
+        h.coordinator.on_committed.append(store.clear)
+        assert h.coordinator.check_due("poll").ok
+        assert store.owners() == {}
+
+    def test_failed_reset_keeps_attribution(
+        self, factory: sessionmaker[Session], demo_data: dict[str, int]
+    ) -> None:
+        h = _harness(factory, last=None)
+        h.lock_ok = False
+        store = Attribution()
+        store.record(demo_data["visitor_1"], "203.0.113.1")
+        h.coordinator.on_committed.append(store.clear)
+        assert not h.coordinator.check_due("poll").ok
+        assert store.count("203.0.113.1") == 1
