@@ -422,6 +422,50 @@ class TestSuccessAndFailure:
         h.coordinator.check_due("retry")
         assert h.retries == [NOW + timedelta(minutes=10), NOW + timedelta(minutes=20)]
 
+    @pytest.mark.parametrize("trigger", ["poll", "slot"])
+    def test_a_missed_retry_job_is_taken_over_once_the_retry_time_has_passed(
+        self, factory: sessionmaker[Session], demo_data: dict[str, int], trigger: str
+    ) -> None:
+        # The one-off retry job was discarded (it ran later than the misfire grace, e.g. a
+        # paused machine): the next poll or slot after the retry time does the retry.
+        h = _harness(factory, last=None)
+        h.lock_ok = False
+        h.coordinator.check_due("startup")
+        h.lock_ok = True
+        h.clock.now = NOW + timedelta(minutes=9, seconds=59)
+        assert not h.coordinator.check_due(trigger).ran  # type: ignore[arg-type]
+        h.clock.now = NOW + timedelta(minutes=15)
+        assert h.coordinator.check_due(trigger).ok  # type: ignore[arg-type]
+        assert h.coordinator.state == "idle" and h.coordinator.retry_at is None
+
+    def test_a_skipped_retry_is_taken_over_by_the_next_poll(
+        self, factory: sessionmaker[Session], demo_data: dict[str, int]
+    ) -> None:
+        # The retry fired while another trigger held the turn, so its one-off job is used up.
+        h = _harness(factory, last=None)
+        h.lock_ok = False
+        h.coordinator.check_due("startup")
+        h.lock_ok = True
+        h.clock.now = NOW + timedelta(minutes=10)
+        with h.coordinator._turn:
+            assert not h.coordinator.check_due("retry").ran
+        h.clock.now = NOW + timedelta(minutes=10, seconds=60)
+        assert h.coordinator.check_due("poll").ok
+
+    def test_retry_delay_counts_from_when_the_failure_is_detected(
+        self, factory: sessionmaker[Session], demo_data: dict[str, int]
+    ) -> None:
+        h = _harness(factory, last=None)
+        h.lock_ok = False
+
+        def slow_attempt() -> None:
+            h.clock.now = NOW + timedelta(seconds=30)  # the attempt took 30 s to fail
+
+        h.on_lock_check = slow_attempt
+        h.coordinator.check_due("startup")
+        assert h.coordinator.retry_at == NOW + timedelta(seconds=30, minutes=10)
+        assert h.retries == [NOW + timedelta(seconds=30, minutes=10)]
+
     def test_retry_when_no_longer_due_goes_idle(self, factory: sessionmaker[Session]) -> None:
         h = _harness(factory, last=None)
         h.lock_ok = False

@@ -1,6 +1,18 @@
 # Validation - 003c Demo mode: periodic reset and notice
 
-**Verdict: PENDING `/sdd-validate`.** CI: PR #10 run 46182858088 on `8bc5c1e`, all 5 checks pass (lint, format, typecheck, test, migrations).
+**Verdict: PENDING re-validation.**
+- First `/sdd-validate` (reviewer on Sonnet, 2026-11-28): NOT FULFILLED, on one blocking finding.
+  - **Finding:** a retry whose one-off job was discarded (it fired later than the misfire grace, for example on a paused machine) or skipped (it fired while another trigger held the turn) was never re-armed. The state stayed `retry_pending`, and polls and slots did nothing, so resets stalled until a restart (RF-9).
+  - **Non-blocking, fixed together:** the retry delay was counted from the start of the attempt instead of from the failure.
+  - **Non-blocking, accepted:** the elapsed-time check is per step (the seeding and slot-storing steps hold more than one statement; each statement is still bounded by `statement_timeout`). Also, a real SIGTERM through uvicorn and the "no request worker occupied" claim are verified by reading only.
+- **Fix (the commit after `92275ce`):** once `retry_at` has passed, the next slot or poll does the retry itself. `retry_at` is now counted from when the failure is detected. Architecture §9 is updated.
+- **New tests:**
+  - `test_a_missed_retry_job_is_taken_over_once_the_retry_time_has_passed` (poll and slot);
+  - `test_a_skipped_retry_is_taken_over_by_the_next_poll`;
+  - `test_retry_delay_counts_from_when_the_failure_is_detected`.
+
+  All four failed before the fix.
+- **Gates after the fix:** 824 passed, ruff and mypy clean.
 
 Local evidence was collected on 2026-11-28 on WSL2, with Python 3.11, Docker and PostgreSQL 15.19. `/sdd-validate` re-runs everything rather than trusting this file.
 
@@ -66,7 +78,7 @@ Commits:
 | RF-6 | PASS | `TestDueChecks`, `tests/test_demo_jobs.py` (configuration, busy check workers) |
 | RF-7 | PASS | `tests/test_demo_gate.py`, and the compose 503 |
 | RF-8 | PASS | Elapsed-time rollback (SQLite and PostgreSQL), statement timeout and idle stall on PostgreSQL |
-| RF-9 | PASS | `test_failure_rolls_back_retries_reconciles_and_opens_without_notifying`, the retry tests |
+| RF-9 | PASS | `test_failure_rolls_back_retries_reconciles_and_opens_without_notifying`, the retry tests, and the retry take-over tests added after the first validation |
 | RF-10 | PASS | `TestDeletedServiceCheck` (demo mode on and off, the foreign-key path, other errors still errors). PostgreSQL `test_check_in_flight_during_a_reset_stores_nothing`: the insert waited behind the reset, then got a warning and stored nothing |
 | RF-11 | PASS | `TestClockMovedBack`, `test_nothing_starts_while_a_reset_runs` (a clock jump waits its turn). PostgreSQL `test_slot_is_stored_time_zone_aware` |
 | RF-12 | PASS | `TestNotice` (rules and coordinator), `TestRootNotice`, compose |
@@ -79,7 +91,7 @@ Commits:
 | RNF-4 | PASS | Injected clock and waiters. Real waits only where a real scheduler is required (RNF-6) |
 | RNF-5 | PASS | `tests/postgres/test_demo_reset.py` (7 tests) |
 | RNF-6 | PASS | `test_schedule_reconcile.py`, `test_demo_jobs.py` with real `BackgroundScheduler`s |
-| RNF-7 | PASS | `ruff check .` is clean and `ruff format --check .` reports 119 files formatted. `mypy` finds no issues in 76 files. `pytest`: 820 passed, coverage at or above the floor. `python -m tools.schema_check` reports no differences. `pytest -m postgres --no-cov`: 41 passed |
+| RNF-7 | PASS | `ruff check .` is clean and `ruff format --check .` reports 120 files formatted. `mypy` finds no issues in 76 files. `pytest`: 824 passed after the validation fix, coverage at or above the floor. `python -m tools.schema_check` reports no differences. `pytest -m postgres --no-cov`: 41 passed |
 | RNF-8 | PASS | Each listed item maps to the tests above |
 
 ## Notes
@@ -94,4 +106,4 @@ Commits:
 
 ## Pending
 
-1. `/sdd-validate 003c-demo-reset`.
+1. Re-run `/sdd-validate 003c-demo-reset`.

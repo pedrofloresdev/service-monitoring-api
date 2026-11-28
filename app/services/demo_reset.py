@@ -225,16 +225,20 @@ class ResetCoordinator:
                 self._replace_slot(self._current(now))
                 return SKIPPED
             if self.state == "retry_pending" and trigger != "retry":
-                return SKIPPED  # the retry decides
+                if self.retry_at is not None and now < self.retry_at:
+                    return SKIPPED  # the retry decides
+                # The retry time has passed but the retry didn't run: its one-off job was
+                # discarded as too late (a paused machine) or skipped while another trigger
+                # held the turn. This trigger does the retry instead (RF-9).
             slot = self._current(now)
             if not is_due(self.last_slot, slot):
                 self.state, self.retry_at = "idle", None
                 return SKIPPED
-            return self._reset(slot, now, reconcile)
+            return self._reset(slot, reconcile)
         finally:
             self._turn.release()
 
-    def _reset(self, slot: datetime, now: datetime, reconcile: bool) -> Outcome:
+    def _reset(self, slot: datetime, reconcile: bool) -> Outcome:
         self.state = "running"
         first_check_ids: list[int] = []
         ok = False
@@ -254,7 +258,8 @@ class ResetCoordinator:
                         monotonic=self._monotonic,
                     )
             except Exception as exc:
-                self.retry_at = now + timedelta(minutes=self.config.retry_minutes)
+                failed_at = as_utc(self._clock())  # the delay counts from the failure
+                self.retry_at = failed_at + timedelta(minutes=self.config.retry_minutes)
                 self.state = "retry_pending"
                 logger.error(
                     "Demo reset for slot %s failed (%s); retrying at %s",

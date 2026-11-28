@@ -344,7 +344,7 @@ Integers use decimal digits only; an invalid value stops startup, reported toget
 
 ### When a reset runs
 
-A due check runs at startup, at each slot, at every poll interval, and when a retry delay ends; it starts a reset when one is due and none is running. At most one reset runs at a time. A slot or poll during a reset, or while a retry is pending, starts nothing. Several missed slots lead to a single reset.
+A due check runs at startup, at each slot, at every poll interval, and when a retry delay ends; it starts a reset when one is due and none is running. At most one reset runs at a time. A slot or poll during a reset, or while a retry is pending, starts nothing. Once the retry time has passed, though, the next slot or poll does the retry itself, so a retry job lost to a paused machine (discarded as too late) or skipped while another trigger held the turn never stalls the resets. Several missed slots lead to a single reset.
 
 The slot, poll and retry jobs run in their own scheduler (`app/workers/demo_jobs.py`), separate from the check jobs, so busy check workers never delay or skip them. A job running up to one poll interval late still runs, and several late runs collapse into one, so a slot missed while the machine was paused is caught at most one poll interval late.
 
@@ -358,7 +358,7 @@ The slot, poll and retry jobs run in their own scheduler (`app/workers/demo_jobs
 
 **Bounds:** every statement of the reset transaction has a database-enforced timeout (`SET LOCAL statement_timeout`) and the session an idle-in-transaction timeout, both equal to `DEMO_RESET_MAX_SECONDS`, and the elapsed time is checked between statements. So a reset holds the database for **less than twice** the maximum duration, even if the process stalls. PostgreSQL 15 has no per-transaction timeout. Nothing else interrupts a reset, except 003d's exit on lock loss, which ends the connection and rolls the transaction back.
 
-**Failure** (an error, a timeout, the write drain, the lock not confirmed): the database stays as it was, the failure is logged (`Demo reset for slot … failed (<reason>); retrying at …`), the schedules are reconciled and the gate opens (no 003b notification), and the reset is retried after `DEMO_RESET_RETRY_MINUTES`, again at that delay while a reset is still due. If reconciliation fails, the error is logged, the gate opens anyway, and reconciliation is retried at every poll.
+**Failure** (an error, a timeout, the write drain, the lock not confirmed): the database stays as it was, the failure is logged (`Demo reset for slot … failed (<reason>); retrying at …`), the schedules are reconciled and the gate opens (no 003b notification), and the reset is retried `DEMO_RESET_RETRY_MINUTES` after the failure was detected, again at that delay while a reset is still due. If reconciliation fails, the error is logged, the gate opens anyway, and reconciliation is retried at every poll.
 
 **Clock moved back:** if the stored slot is later than now, it is replaced by the current slot, with a warning and without a reset. Visitor data from before the jump stays until the next slot.
 
