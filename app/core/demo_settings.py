@@ -1,4 +1,4 @@
-"""Demo-mode settings (spec 003a RF-2, RF-3; spec 003d lock settings; spec 003c reset settings).
+"""Demo-mode settings (spec 003a RF-2, RF-3; specs 003d, 003c and 003b settings).
 
 Built only while demo mode is on. Every value is read as a raw string and parsed with the
 strict rules in app.services.demo_rules, and every error is reported at once.
@@ -7,6 +7,7 @@ strict rules in app.services.demo_rules, and every error is reported at once.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -36,6 +37,16 @@ class RawDemoSettings(BaseSettings):
     DEMO_RESET_MAX_SECONDS: str | None = None
     DEMO_RESET_WRITE_WAIT_SECONDS: str | None = None
     DEMO_RESET_MAX_WAITING_WRITES: str | None = None
+    # Spec 003b: rate limits and client identification.
+    DEMO_RATE_GENERAL_LIMIT: str | None = None
+    DEMO_RATE_GENERAL_WINDOW_SECONDS: str | None = None
+    DEMO_RATE_WRITE_LIMIT: str | None = None
+    DEMO_RATE_WRITE_WINDOW_SECONDS: str | None = None
+    DEMO_PER_CLIENT_VISITOR_CAP: str | None = None
+    DEMO_TRUSTED_PROXY_HOPS: str | None = None
+    DEMO_MAX_FORWARDED_ENTRIES: str | None = None
+    DEMO_IPV6_PREFIX_LENGTH: str | None = None
+    DEMO_RATE_MAX_CLIENTS: str | None = None
 
 
 @dataclass(frozen=True)
@@ -64,6 +75,19 @@ class ResetConfig:
     max_seconds: int
     write_wait_seconds: int
     max_waiting_writes: int
+
+
+@dataclass(frozen=True)
+class RateConfig:
+    general_limit: int
+    general_window: int
+    write_limit: int
+    write_window: int
+    per_client_cap: int
+    proxy_hops: int
+    max_forwarded: int
+    ipv6_prefix: int
+    max_clients: int
 
 
 DEFAULT_LOCK_NAME = "service-monitoring-api-demo"
@@ -155,21 +179,69 @@ def load_reset_config() -> ResetConfig:
     return ResetConfig(*(int(v) for v in values if v is not None))
 
 
-def validate_demo_settings() -> tuple[DemoConfig, LockConfig, ResetConfig]:
-    """Every demo setting, every error at once (spec 003d RF-4 step 2, 003c RF-1).
+def load_rate_config(global_cap: int | None) -> RateConfig:
+    """Spec 003b settings; raises DemoConfigError listing every invalid one (RF-1).
 
-    Spec 003b adds its loader here.
+    `global_cap` is 003a's global visitor-service cap, or None when that setting is invalid
+    (then only the per-client cap's own range is checked).
     """
+    raw = RawDemoSettings()
     errors: list[str] = []
-    configs: list[object] = []
-    for loader in (load_demo_config, load_lock_config, load_reset_config):
+    values = (
+        _number(raw, errors, "DEMO_RATE_GENERAL_LIMIT", 60, 1, 1000),
+        _number(raw, errors, "DEMO_RATE_GENERAL_WINDOW_SECONDS", 60, 1, 3600),
+        _number(raw, errors, "DEMO_RATE_WRITE_LIMIT", 10, 1, 1000),
+        _number(raw, errors, "DEMO_RATE_WRITE_WINDOW_SECONDS", 60, 1, 3600),
+        _number(raw, errors, "DEMO_PER_CLIENT_VISITOR_CAP", 3, 1, 1000),
+        _number(raw, errors, "DEMO_TRUSTED_PROXY_HOPS", 0, 0, 10),
+        _number(raw, errors, "DEMO_MAX_FORWARDED_ENTRIES", 100, 10, 1000),
+        _number(raw, errors, "DEMO_IPV6_PREFIX_LENGTH", 64, 32, 128),
+        _number(raw, errors, "DEMO_RATE_MAX_CLIENTS", 10000, 100, 100000),
+    )
+    per_client = values[4]
+    if per_client is not None and global_cap is not None and per_client > global_cap:
+        errors.append(
+            f"DEMO_PER_CLIENT_VISITOR_CAP ({per_client}) must not be greater than "
+            f"DEMO_GLOBAL_VISITOR_CAP ({global_cap})"
+        )
+    if errors:
+        raise DemoConfigError(errors)
+    return RateConfig(*(int(v) for v in values if v is not None))
+
+
+def validate_demo_settings() -> tuple[DemoConfig, LockConfig, ResetConfig, RateConfig]:
+    """Every demo setting, every error at once (003d RF-4 step 2, 003c RF-1, 003b RF-1)."""
+    errors: list[str] = []
+    demo: DemoConfig | None = None
+    try:
+        demo = load_demo_config()
+    except DemoConfigError as exc:
+        errors.extend(exc.errors)
+    global_cap = demo.global_cap if demo is not None else _valid_global_cap()
+    others: list[object] = []
+    loaders: tuple[Callable[[], object], ...] = (
+        load_lock_config,
+        load_reset_config,
+        lambda: load_rate_config(global_cap),
+    )
+    for loader in loaders:
         try:
-            configs.append(loader())
+            others.append(loader())
         except DemoConfigError as exc:
             errors.extend(exc.errors)
     if errors:
         raise DemoConfigError(errors)
-    demo, lock, reset = configs
+    lock, reset, rate = others
     assert isinstance(demo, DemoConfig) and isinstance(lock, LockConfig)
-    assert isinstance(reset, ResetConfig)
-    return demo, lock, reset
+    assert isinstance(reset, ResetConfig) and isinstance(rate, RateConfig)
+    return demo, lock, reset, rate
+
+
+def _valid_global_cap() -> int | None:
+    """The global cap on its own, when another 003a setting made load_demo_config fail."""
+    try:
+        return parse_strict_int(
+            RawDemoSettings().DEMO_GLOBAL_VISITOR_CAP, default=20, low=1, high=1000
+        )
+    except ValueError:
+        return None

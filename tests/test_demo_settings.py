@@ -13,9 +13,11 @@ from app.core.demo_settings import (
     DemoConfig,
     DemoConfigError,
     LockConfig,
+    RateConfig,
     ResetConfig,
     load_demo_config,
     load_lock_config,
+    load_rate_config,
     load_reset_config,
     validate_demo_settings,
 )
@@ -41,6 +43,15 @@ DEMO_VARS = (
     "DEMO_RESET_MAX_SECONDS",
     "DEMO_RESET_WRITE_WAIT_SECONDS",
     "DEMO_RESET_MAX_WAITING_WRITES",
+    "DEMO_RATE_GENERAL_LIMIT",
+    "DEMO_RATE_GENERAL_WINDOW_SECONDS",
+    "DEMO_RATE_WRITE_LIMIT",
+    "DEMO_RATE_WRITE_WINDOW_SECONDS",
+    "DEMO_PER_CLIENT_VISITOR_CAP",
+    "DEMO_TRUSTED_PROXY_HOPS",
+    "DEMO_MAX_FORWARDED_ENTRIES",
+    "DEMO_IPV6_PREFIX_LENGTH",
+    "DEMO_RATE_MAX_CLIENTS",
 )
 
 
@@ -97,6 +108,8 @@ class TestDemoModeFlag:
                 "DEMO_LOCK_NAME": "bad name!",
                 "DEMO_RESET_ANCHOR": "25:00",
                 "DEMO_RESET_INTERVAL_HOURS": "0",
+                "DEMO_RATE_GENERAL_LIMIT": "lots",
+                "DEMO_PER_CLIENT_VISITOR_CAP": "99999",
             }
         )
         assert result.returncode == 0, result.stderr
@@ -268,12 +281,102 @@ class TestResetSettings:
         assert exc.value.errors == ["DEMO_RESET_ANCHOR: must be a UTC time of day written as HH:MM"]
 
 
+class TestRateSettings:
+    def test_defaults(self) -> None:
+        assert load_rate_config(global_cap=20) == RateConfig(
+            general_limit=60,
+            general_window=60,
+            write_limit=10,
+            write_window=60,
+            per_client_cap=3,
+            proxy_hops=0,
+            max_forwarded=100,
+            ipv6_prefix=64,
+            max_clients=10000,
+        )
+
+    def test_custom_values(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        for name, value in {
+            "DEMO_RATE_GENERAL_LIMIT": "1000",
+            "DEMO_RATE_GENERAL_WINDOW_SECONDS": "3600",
+            "DEMO_RATE_WRITE_LIMIT": "1",
+            "DEMO_RATE_WRITE_WINDOW_SECONDS": "1",
+            "DEMO_PER_CLIENT_VISITOR_CAP": "20",
+            "DEMO_TRUSTED_PROXY_HOPS": "10",
+            "DEMO_MAX_FORWARDED_ENTRIES": "10",
+            "DEMO_IPV6_PREFIX_LENGTH": "128",
+            "DEMO_RATE_MAX_CLIENTS": "100",
+        }.items():
+            monkeypatch.setenv(name, value)
+        assert load_rate_config(global_cap=20) == RateConfig(1000, 3600, 1, 1, 20, 10, 10, 128, 100)
+
+    @pytest.mark.parametrize(
+        ("name", "raw"),
+        [
+            ("DEMO_RATE_GENERAL_LIMIT", "0"),
+            ("DEMO_RATE_GENERAL_LIMIT", "1001"),
+            ("DEMO_RATE_GENERAL_WINDOW_SECONDS", "0"),
+            ("DEMO_RATE_GENERAL_WINDOW_SECONDS", "3601"),
+            ("DEMO_RATE_WRITE_LIMIT", "0"),
+            ("DEMO_RATE_WRITE_WINDOW_SECONDS", "3601"),
+            ("DEMO_PER_CLIENT_VISITOR_CAP", "0"),
+            ("DEMO_TRUSTED_PROXY_HOPS", "11"),
+            ("DEMO_TRUSTED_PROXY_HOPS", "-1"),
+            ("DEMO_MAX_FORWARDED_ENTRIES", "9"),
+            ("DEMO_MAX_FORWARDED_ENTRIES", "1001"),
+            ("DEMO_IPV6_PREFIX_LENGTH", "31"),
+            ("DEMO_IPV6_PREFIX_LENGTH", "129"),
+            ("DEMO_RATE_MAX_CLIENTS", "99"),
+            ("DEMO_RATE_MAX_CLIENTS", "100001"),
+            ("DEMO_RATE_GENERAL_LIMIT", "60.0"),
+        ],
+    )
+    def test_out_of_range_or_not_digits(
+        self, monkeypatch: pytest.MonkeyPatch, name: str, raw: str
+    ) -> None:
+        monkeypatch.setenv(name, raw)
+        with pytest.raises(DemoConfigError) as exc:
+            load_rate_config(global_cap=1000)
+        assert len(exc.value.errors) == 1 and exc.value.errors[0].startswith(f"{name}: ")
+
+    def test_per_client_cap_above_global_names_both(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("DEMO_PER_CLIENT_VISITOR_CAP", "5")
+        with pytest.raises(DemoConfigError) as exc:
+            load_rate_config(global_cap=4)
+        assert exc.value.errors == [
+            "DEMO_PER_CLIENT_VISITOR_CAP (5) must not be greater than DEMO_GLOBAL_VISITOR_CAP (4)"
+        ]
+
+    def test_per_client_cap_equal_to_global_is_valid(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("DEMO_PER_CLIENT_VISITOR_CAP", "4")
+        assert load_rate_config(global_cap=4).per_client_cap == 4
+
+    def test_without_a_valid_global_cap_only_the_range_is_checked(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("DEMO_PER_CLIENT_VISITOR_CAP", "50")
+        assert load_rate_config(global_cap=None).per_client_cap == 50
+
+    def test_cap_rule_reported_with_other_demo_errors(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("DEMO_SEED_SERVICES", SEED)
+        monkeypatch.setenv("DEMO_GLOBAL_VISITOR_CAP", "2")
+        monkeypatch.setenv("DEMO_PER_HOST_VISITOR_CAP", "1")
+        monkeypatch.setenv("DEMO_PER_CLIENT_VISITOR_CAP", "3")
+        with pytest.raises(DemoConfigError) as exc:
+            validate_demo_settings()
+        assert exc.value.errors == [
+            "DEMO_PER_CLIENT_VISITOR_CAP (3) must not be greater than DEMO_GLOBAL_VISITOR_CAP (2)"
+        ]
+
+
 class TestValidateDemoSettings:
     def test_returns_every_config(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("DEMO_SEED_SERVICES", SEED)
-        demo, lock, reset = validate_demo_settings()
+        demo, lock, reset, rate = validate_demo_settings()
         assert demo.global_cap == 20 and lock.name == "service-monitoring-api-demo"
-        assert reset.interval_hours == 24
+        assert reset.interval_hours == 24 and rate.per_client_cap == 3
 
     def test_reports_003a_003d_and_003c_errors_together(
         self, monkeypatch: pytest.MonkeyPatch
@@ -282,6 +385,7 @@ class TestValidateDemoSettings:
         monkeypatch.setenv("DEMO_LOCK_WAIT_SECONDS", "x")
         monkeypatch.setenv("DEMO_LOCK_NAME", "bad name")
         monkeypatch.setenv("DEMO_RESET_ANCHOR", "7:00")
+        monkeypatch.setenv("DEMO_RATE_WRITE_LIMIT", "0")
         with pytest.raises(DemoConfigError) as exc:
             validate_demo_settings()
         prefixes = [error.split(":")[0] for error in exc.value.errors]
@@ -291,6 +395,7 @@ class TestValidateDemoSettings:
             "DEMO_LOCK_WAIT_SECONDS",
             "DEMO_LOCK_NAME",
             "DEMO_RESET_ANCHOR",
+            "DEMO_RATE_WRITE_LIMIT",
         ]
         assert str(exc.value).startswith("Invalid demo settings:")
 

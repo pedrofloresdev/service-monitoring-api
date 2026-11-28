@@ -13,7 +13,7 @@ Rules for every task:
 
 ## Tasks
 
-- [ ] **T1. Rate settings and server options.**
+- [x] **T1. Rate settings and server options.**
   - Add the nine settings, `RateConfig` and `load_rate_config(global_cap)` to `app/core/demo_settings.py`, and extend `validate_demo_settings` (plan §4.1).
   - Add `proxy_headers=False` and `access_log=False` to `demo_server_options`.
   - Add the commented settings to `.env.example`.
