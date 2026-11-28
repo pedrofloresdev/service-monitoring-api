@@ -6,6 +6,7 @@ from typing import Any
 
 import httpx
 from pydantic_core import Url
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -131,6 +132,16 @@ def check_service(service: Service) -> dict[str, Any]:
         return _failed(url_safety.redact(str(exc), addresses, host))
 
 
+def _log_gone(service_id: int) -> None:
+    logger.warning("Service %d no longer exists; check result not stored", service_id)
+
+
+def _is_foreign_key_violation(exc: IntegrityError) -> bool:
+    """PostgreSQL SQLSTATE 23503, or SQLite's foreign-key message."""
+    orig = exc.orig
+    return getattr(orig, "pgcode", None) == "23503" or "FOREIGN KEY constraint failed" in str(orig)
+
+
 def check_service_by_id(service_id: int) -> None:
     db: Session = SessionLocal()
     try:
@@ -139,8 +150,20 @@ def check_service_by_id(service_id: int) -> None:
             return
 
         result = check_service(service)
+        # Spec 003c RF-10: the service may have been deleted (by a reset or a delete request)
+        # while the check ran. A column query bypasses the session's identity map.
+        if db.query(Service.id).filter(Service.id == service_id).first() is None:
+            _log_gone(service_id)
+            return
         db.add(Metric(service_id=service.id, **result))
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError as exc:
+            db.rollback()
+            if not _is_foreign_key_violation(exc):
+                raise
+            _log_gone(service_id)  # deleted between the check above and the commit
+            return
         logger.info(
             "Checked service %d (%s): %s in %.1fms",
             service.id,

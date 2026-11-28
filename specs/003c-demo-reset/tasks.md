@@ -33,7 +33,7 @@ Rules for every task:
     - The migration test passes: upgrade from `30fbc6a1211a`, a second row rejected by `ck_demo_state_single_row`, `timestamptz` stored, and the downgrade drops the table.
     - `pytest -m postgres --no-cov` and the default checks are green.
 
-- [ ] **T3. Check results for deleted services.** Change `check_service_by_id` as in plan §7.8. Tests first in `tests/test_monitor.py`. RF-10, RNF-1
+- [x] **T3. Check results for deleted services.** Change `check_service_by_id` as in plan §7.8. Tests first in `tests/test_monitor.py`. RF-10, RNF-1
   - Done when the tests show, with demo mode on and off:
     - a service deleted after its check runs gets a WARNING and no metric;
     - a foreign-key `IntegrityError` on commit gets a WARNING and no metric;

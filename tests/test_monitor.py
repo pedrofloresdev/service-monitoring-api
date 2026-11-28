@@ -20,7 +20,8 @@ from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
-from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import settings
 from app.db.models.metrics import Metric
@@ -586,3 +587,100 @@ class TestLoopbackChecks:
         assert "mismatch" in result["error_message"].lower()
         assert LOOPBACK not in result["error_message"]
         assert seen.requests == []
+
+
+# ---------------------------------------------------------------------------
+# Spec 003c RF-10: a check finishing after its service was deleted stores nothing
+# ---------------------------------------------------------------------------
+
+
+class _Orig(Exception):
+    def __init__(self, pgcode: str | None, text: str) -> None:
+        super().__init__(text)
+        self.pgcode = pgcode
+
+
+def _stored_service(db_session: Session) -> int:
+    svc = Service(name="Gone", url="https://gone.example/", expected_status=200, check_interval=60)
+    db_session.add(svc)
+    db_session.commit()
+    return svc.id
+
+
+@pytest.fixture(params=["demo-off", "demo-on"])
+def either_mode(request: pytest.FixtureRequest) -> None:
+    if request.param == "demo-on":
+        request.getfixturevalue("demo_config")
+
+
+UP = {"status": "UP", "status_code": 200, "response_time_ms": 5.0, "error_message": None}
+
+
+class TestDeletedServiceCheck:
+    def test_service_deleted_during_the_check_stores_nothing(
+        self, db_session: Session, either_mode: None, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        service_id = _stored_service(db_session)
+        other = sessionmaker(bind=db_session.get_bind())
+
+        def check_then_delete(service: Service) -> dict[str, Any]:
+            with other() as db:  # a reset or a delete request commits meanwhile
+                db.query(Service).filter(Service.id == service_id).delete()
+                db.commit()
+            return UP
+
+        with (
+            patch("app.services.monitor.SessionLocal", return_value=db_session),
+            patch("app.services.monitor.check_service", side_effect=check_then_delete),
+        ):
+            check_service_by_id(service_id)
+
+        assert db_session.query(Metric).count() == 0
+        warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+        assert [r.getMessage() for r in warnings] == [
+            f"Service {service_id} no longer exists; check result not stored"
+        ]
+        assert not [r for r in caplog.records if r.levelname == "ERROR"]
+
+    @pytest.mark.parametrize(
+        "orig",
+        [
+            _Orig("23503", 'insert or update on table "metrics" violates foreign key constraint'),
+            _Orig(None, "FOREIGN KEY constraint failed"),
+        ],
+        ids=["postgresql", "sqlite"],
+    )
+    def test_foreign_key_failure_on_commit_is_a_warning(
+        self,
+        db_session: Session,
+        either_mode: None,
+        caplog: pytest.LogCaptureFixture,
+        orig: _Orig,
+    ) -> None:
+        service_id = _stored_service(db_session)
+        error = IntegrityError("INSERT INTO metrics ...", {}, orig)
+        with (
+            patch("app.services.monitor.SessionLocal", return_value=db_session),
+            patch("app.services.monitor.check_service", return_value=UP),
+            patch.object(db_session, "commit", side_effect=error),
+        ):
+            check_service_by_id(service_id)
+
+        assert [r.levelname for r in caplog.records if r.levelname in ("WARNING", "ERROR")] == [
+            "WARNING"
+        ]
+
+    def test_other_storing_errors_are_still_errors(
+        self, db_session: Session, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        service_id = _stored_service(db_session)
+        error = IntegrityError("INSERT INTO metrics ...", {}, _Orig("23502", "null value"))
+        with (
+            patch("app.services.monitor.SessionLocal", return_value=db_session),
+            patch("app.services.monitor.check_service", return_value=UP),
+            patch.object(db_session, "commit", side_effect=error),
+        ):
+            check_service_by_id(service_id)
+
+        errors = [r for r in caplog.records if r.levelname == "ERROR"]
+        assert [r.getMessage() for r in errors] == [f"Error while checking service {service_id}"]
