@@ -108,7 +108,7 @@ Rules for every task:
 
     All quality checks are green.
 
-- [ ] **T8. PostgreSQL concurrency and the benchmark.**
+- [x] **T8. PostgreSQL concurrency and the benchmark.**
   - Extend `tests/postgres/test_demo_concurrency.py` with concurrent creates from one client (plan §10).
   - Add `tools/rate_benchmark.py` (plan D9).
 
