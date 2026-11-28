@@ -11,3 +11,10 @@ Non-negotiable principles. Specs, plans and code must respect them. Changing one
 7. **Secure by default.** No secrets in code or settings defaults; validate all input through schemas.
 8. **English and strict.** Everything in English; type hints on all functions.
 9. **Small steps.** One task at a time, each verifiable, each committed.
+
+## Approved exceptions
+
+Exceptions approved by the owner, each limited to what its spec describes. The principles above are unchanged.
+
+- **Principle 1, spec 001 (migration drift):** a one-time deletion of legacy metrics whose `checked_at` is NULL, reported with its count by migration `a62134b6f191`. Approved 2026-11-12 (`specs/001-migration-drift/spec.md`, RF-3 and OQ-1).
+- **Principle 1, spec 003c (demo reset):** while demo mode is on, each reset deletes every visitor service together with its stored checks. Seeded and ordinary services' checks are never deleted. Approved 2026-11-23 (`specs/003c-demo-reset/spec.md`, "Owner-approved exception to constitution principle 1").

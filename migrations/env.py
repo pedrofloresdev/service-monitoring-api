@@ -12,6 +12,7 @@ from alembic import context
 from app.db.base import Base
 from app.db.models.services import Service
 from app.db.models.metrics import Metric
+from app.db.models.demo_state import DemoState
 
 # Load environment variables from .env file
 load_dotenv() 

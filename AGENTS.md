@@ -35,6 +35,7 @@ REST API that registers HTTP services, checks them on a per-service schedule, st
 - Everything in English (code, comments, identifiers, commits, docs).
 - Git: branches `feature/`, `bugfix/`, `hotfix/` + kebab-case name. Never commit directly to `master`. Conventional commits.
 - Layering: routes stay thin -> `app/services/` holds logic -> `app/db/models/` for persistence. Schemas define every request/response.
+- `GET /` (API info) is the one response without a schema (`response_model=None`), by decision of spec 000, so the demo notice fields (spec 003c) don't change the API schema document.
 - Tunables (thresholds, timeouts, intervals) go in `app/core/config.py`, never hardcoded.
 - Schema changes only through Alembic revisions.
 

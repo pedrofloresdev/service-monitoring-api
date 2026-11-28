@@ -148,9 +148,10 @@ def run_migrations(
 
 
 def stop_demo_jobs() -> None:
-    """Called when the lock is lost (RF-7). Spec 003c registers its jobs too."""
-    from app.workers import scheduler
+    """Called when the lock is lost (RF-7): the reset jobs (003c) and the check jobs."""
+    from app.workers import demo_jobs, scheduler
 
+    demo_jobs.stop_demo_jobs()  # spec 003c: the reset jobs
     scheduler.stop_scheduler()
 
 
@@ -211,7 +212,7 @@ def _demo(
         return 1
     port = parse_port(os.environ.get("PORT"))  # after WEB_CONCURRENCY, which comes first
     try:
-        _, lock_config = validate_demo_settings()  # every error at once
+        _, lock_config, _ = validate_demo_settings()  # every error at once
     except DemoConfigError as exc:
         logger.error("%s", exc)
         return 1

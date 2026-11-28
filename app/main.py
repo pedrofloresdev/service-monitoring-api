@@ -1,6 +1,7 @@
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -9,9 +10,14 @@ from app.api.v1 import PREFIX as V1_PREFIX
 from app.api.v1 import metrics, services, status
 from app.core import demo_settings, runtime
 from app.core.config import settings
-from app.core.demo_settings import load_demo_config
+from app.core.demo_settings import load_demo_config, load_reset_config
+from app.db.session import SessionLocal
+from app.services import demo_gate, demo_reset
+from app.services.demo_gate import DemoWriteGateMiddleware, WriteGate
+from app.services.demo_reset import ResetCoordinator, load_last_completed_slot
 from app.services.demo_seeding import seed_at_startup, validate_seed_urls
 from app.services.url_safety import UnsafeDestinationError
+from app.workers.demo_jobs import start_demo_jobs, stop_demo_jobs
 from app.workers.scheduler import start_scheduler, stop_scheduler
 
 logging.basicConfig(
@@ -27,14 +33,33 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if not runtime.started_by_serve():  # spec 003d RF-2, before any demo step
             raise RuntimeError(runtime.START_COMMAND_MESSAGE)
         config = load_demo_config()  # every invalid setting at once (spec 003a RF-3)
+        reset_config = load_reset_config()  # spec 003c RF-1
         validate_seed_urls(config)  # RF-4
-        first_check_ids = seed_at_startup(config)  # one transaction (RF-5 to RF-7)
+        seeded_ids = seed_at_startup(config)  # one transaction (RF-5 to RF-7)
         demo_settings.demo_config = config
-        start_scheduler(first_check_ids=first_check_ids)  # RF-8
+        gate = demo_gate.gate = WriteGate(
+            reset_config.write_wait_seconds, reset_config.max_waiting_writes
+        )
+        coordinator = demo_reset.coordinator = ResetCoordinator(
+            demo=config,
+            config=reset_config,
+            session_factory=SessionLocal,
+            gate=gate,
+            last_slot=load_last_completed_slot(SessionLocal),
+        )
+        # Spec 003c RF-2: a due reset before the scheduler starts; a failure only schedules a
+        # retry. Starting the scheduler is the reconciliation, so the reset doesn't reconcile.
+        outcome = coordinator.check_due("startup", reconcile=False)
+        start_scheduler(first_check_ids=sorted(set(seeded_ids) | set(outcome.first_check_ids)))
+        start_demo_jobs(coordinator)
+        runtime.wrap_stop_signals()  # RF-13
     else:
         start_scheduler()
     yield
+    stop_demo_jobs()
     stop_scheduler()
+    demo_reset.coordinator = None
+    demo_gate.gate = None
 
 
 app = FastAPI(
@@ -54,6 +79,10 @@ async def unsafe_destination_handler(request: Request, exc: UnsafeDestinationErr
     )
 
 
+# Spec 003c RF-7: holds writes during a demo reset; passes everything through otherwise.
+# Spec 003b adds its rate-limit middleware after this line, so it runs first.
+app.add_middleware(DemoWriteGateMiddleware)
+
 app.include_router(services.router, prefix=V1_PREFIX)
 app.include_router(metrics.router, prefix=V1_PREFIX)
 app.include_router(status.router, prefix=V1_PREFIX)
@@ -63,7 +92,15 @@ app.include_router(status.router, prefix=V1_PREFIX)
 # derive a response model from the return annotation.
 @app.get("/", tags=["root"], response_model=None)
 def root() -> dict[str, str]:
-    return {"name": "Service Monitoring API", "version": "1.0.0", "docs": "/docs"}
+    info = {"name": "Service Monitoring API", "version": "1.0.0", "docs": "/docs"}
+    coordinator = demo_reset.coordinator
+    if settings.demo_mode and coordinator is not None:  # spec 003c RF-12, from memory only
+        info.update(coordinator.notice(utc_now()))
+    return info
+
+
+def utc_now() -> datetime:
+    return datetime.now(UTC)
 
 
 @app.get("/health", tags=["root"], response_model=None)

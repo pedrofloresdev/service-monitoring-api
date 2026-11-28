@@ -273,7 +273,7 @@ With `docker compose`, the API container's `DATABASE_URL` is set in `docker-comp
 
 ## Running a public demo
 
-> **Not ready for public use yet.** Demo mode gives you protected example services and capped visitor writes (spec 003a) in a single enforced process (spec 003d). A public deployment also needs rate limiting (spec 003b) and a periodic reset of visitor data (003c), which are not implemented yet.
+> **Not ready for public use yet.** Demo mode gives you protected example services and capped visitor writes (spec 003a) in a single enforced process (spec 003d), with visitor data removed periodically (spec 003c). A public deployment also needs rate limiting (spec 003b), which is not implemented yet.
 
 Turn it on in `.env` and list the example services:
 
@@ -318,6 +318,32 @@ Demo mode must be started with `python -m app.serve` (the container does this); 
 | `DEMO_LOCK_NAME` | `service-monitoring-api-demo` | Lock name; use different names when staging and production share a database |
 
 Full reference, including messages and exit statuses: [docs/architecture.md §8](docs/architecture.md#8-single-process-and-start-command-spec-003d).
+
+### Periodic reset
+
+Every visitor service and its checks are removed at fixed UTC slots: daily at 00:00 UTC by default (`anchor + k × interval`, counted from 1970-01-01, so 168 h means weekly on Thursdays). Seeded and ordinary services keep their history.
+
+- The first start of demo mode on a database, and a start after downtime across a slot, run one catch-up reset. A failed reset is retried every `DEMO_RESET_RETRY_MINUTES`.
+- A reset holds the database for under twice `DEMO_RESET_MAX_SECONDS`; in practice it takes well under a second.
+- During a reset, reads are served normally; writes wait up to `DEMO_RESET_WRITE_WAIT_SECONDS`, then get `503` with `Retry-After` (also at once when too many are waiting). A `503` still counts toward the rate limit of spec 003b.
+- `GET /` shows the notice and the next reset time:
+
+```json
+{"name": "Service Monitoring API", "version": "1.0.0", "docs": "/docs",
+ "demo_notice": "Demo data resets every 24 hours.", "next_reset_at": "2026-11-29T00:00:00Z"}
+```
+
+| Variable | Default | Description |
+|---|---|---|
+| `DEMO_RESET_INTERVAL_HOURS` | `24` | Hours between reset slots (1–168) |
+| `DEMO_RESET_ANCHOR` | `00:00` | UTC time of day the slots are counted from (`HH:MM`) |
+| `DEMO_RESET_POLL_SECONDS` | `60` | How often a missed or due reset is looked for (10–3600) |
+| `DEMO_RESET_RETRY_MINUTES` | `10` | Delay before a failed reset is retried (1–1440) |
+| `DEMO_RESET_MAX_SECONDS` | `30` | Database time limit per reset statement (1–600) |
+| `DEMO_RESET_WRITE_WAIT_SECONDS` | `5` | How long a write waits for a reset before `503` (1–60) |
+| `DEMO_RESET_MAX_WAITING_WRITES` | `10` | Writes allowed to wait at once (1–100) |
+
+Reset deletion of visitor checks is an owner-approved exception to the constitution (see `docs/constitution.md`). Full reference: [docs/architecture.md §9](docs/architecture.md#9-periodic-reset-spec-003c).
 
 ---
 

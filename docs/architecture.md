@@ -51,7 +51,7 @@ flowchart LR
 ## 2. Lifecycle and scheduler sync
 
 - **Process start**: the API is started with `python -m app.serve`, which runs the migrations and then the server (§8).
-- **Startup** (FastAPI `lifespan`): `start_scheduler()` opens its own `SessionLocal()`, loads every active service, adds one interval job per service (`trigger="interval"`, `seconds=check_interval`, `replace_existing=True`), closes the session and starts the `BackgroundScheduler`. The first check of a job runs one interval after it is scheduled (seeded demo services also get an immediate first check, §7).
+- **Startup** (FastAPI `lifespan`): `start_scheduler()` opens its own `SessionLocal()`, loads every active service, adds one interval job per service (`trigger="interval"`, `seconds=check_interval`, `replace_existing=True`), closes the session and starts the `BackgroundScheduler`. The first check of a job runs one interval after it is scheduled (seeded demo services also get an immediate first check, §7). Request schedule changes and the reconciliation after a demo reset take turns on one lock (§9).
 - **Shutdown**: `stop_scheduler()` shuts the scheduler down without waiting for running jobs.
 - **CRUD keeps jobs in sync** (`app/api/v1/services.py`):
 
@@ -177,7 +177,7 @@ Existing services are never changed, deactivated or deleted because of their URL
 
 ## 7. Demo mode (spec 003a)
 
-Demo mode lets the API run as a demo with example services that visitors can look at but not change, plus a small, capped space where visitors can add their own services. It is off by default. Demo mode runs only under the project start command, which guarantees a single process (spec 003d, §8). **It is not yet enough for a public deployment:** specs 003b (rate limiting) and 003c (periodic reset) are needed too.
+Demo mode lets the API run as a demo with example services that visitors can look at but not change, plus a small, capped space where visitors can add their own services. It is off by default. Demo mode runs only under the project start command, which guarantees a single process (spec 003d, §8), and visitor data is removed at fixed UTC slots (spec 003c, §9). **It is not yet enough for a public deployment:** spec 003b (rate limiting) is needed too.
 
 ### Settings
 
@@ -258,7 +258,7 @@ The container and the docs start the API with this command (`app/serve.py`), in 
 | Step | Demo mode off | Demo mode on |
 |---|---|---|
 | 1 | load settings and `PORT` | load settings, check `WEB_CONCURRENCY` (unset or empty = 1; must be decimal digits ≥ 1; above 1 refuses), then `PORT` |
-| 2 | — | validate every demo setting (003a and 003d; 003b and 003c add theirs), all errors at once |
+| 2 | — | validate every demo setting (003a, 003d and 003c; 003b adds its own), all errors at once |
 | 3 | — | require PostgreSQL |
 | 4 | — | take the demo lock (below) |
 | 5 | — | start the heartbeat |
@@ -317,7 +317,88 @@ Integers use decimal digits only. `WEB_CONCURRENCY` and `PORT` are the server's 
 - **Deploys:** a new process waits up to `DEMO_LOCK_WAIT_SECONDS` for the old one to stop, then refuses. Platforms that wait for the new instance to be healthy before stopping the old one need a stop-first (recreate) strategy. With a restart policy, a refusal at startup becomes a restart loop slowed only by the platform's backoff.
 - **Container:** the image runs `CMD ["python", "-m", "app.serve"]` in exec form, so the start command is PID 1 and receives `docker stop` itself. The healthcheck start period is 180 s: the worst-case startup with default settings is the lock wait (60 s) + migrations (30 s allowance) + seed validation (one resolution timeout, 2 s) + 003c's write drain (5 s) + 003c's reset bound (under 60 s), about 157 s. It is a fixed value; raise it by hand if you raise those settings.
 
-## 9. Known trade-offs
+## 9. Periodic reset (spec 003c)
+
+While demo mode is on, the API removes everything visitors created at fixed UTC slots, catches up after downtime, retries a failed reset, holds writes only briefly, and tells visitors on `GET /` when the next reset happens.
+
+### Settings (read only while demo mode is on)
+
+| Setting | Default | Valid values |
+|---|---|---|
+| `DEMO_RESET_INTERVAL_HOURS` | `24` | 1–168 |
+| `DEMO_RESET_ANCHOR` | `00:00` | UTC time of day, exactly `HH:MM` (00–23, 00–59) |
+| `DEMO_RESET_POLL_SECONDS` | `60` | 10–3600 |
+| `DEMO_RESET_RETRY_MINUTES` | `10` | 1–1440 |
+| `DEMO_RESET_MAX_SECONDS` | `30` | 1–600 |
+| `DEMO_RESET_WRITE_WAIT_SECONDS` | `5` | 1–60 |
+| `DEMO_RESET_MAX_WAITING_WRITES` | `10` | 1–100 |
+
+Integers use decimal digits only; an invalid value stops startup, reported together with the other demo settings by the start command (§8).
+
+### Slots and state
+
+- **Slots** are every instant `A + k × I` in UTC, where `A` is the anchor time of day on 1970-01-01 and `I` the interval, for whole numbers `k`. With the defaults there is a slot every day at 00:00 UTC. An interval that doesn't divide 24 makes slot times drift across the day (5 h: 00:00, 05:00, …, 20:00, then 01:00 the next day). 168 h gives weekly slots on **Thursdays**, because 1970-01-01 was a Thursday.
+- **Current slot**: the latest slot at or before now. **Due**: the stored last completed slot (`demo_state.last_completed_slot`, one row) is empty or earlier than the current slot.
+- Everything uses the application's UTC clock with time-zone-aware values, never the database clock. The last completed slot and the reset state (idle, running, retry pending) are also kept in memory: loaded at startup, updated on every commit.
+- **First start, re-enable:** on a database where no reset has completed, the slot is empty, so a reset runs at startup. When demo mode is turned on again after a gap, a reset runs at startup and removes visitor services left from before (they keep origin "visitor"). Switched off and on within the same slot, no reset is due: leftovers stay until the next slot.
+
+### When a reset runs
+
+A due check runs at startup, at each slot, at every poll interval, and when a retry delay ends; it starts a reset when one is due and none is running. At most one reset runs at a time. A slot or poll during a reset, or while a retry is pending, starts nothing. Once the retry time has passed, though, the next slot or poll does the retry itself, so a retry job lost to a paused machine (discarded as too late) or skipped while another trigger held the turn never stalls the resets. Several missed slots lead to a single reset.
+
+The slot, poll and retry jobs run in their own scheduler (`app/workers/demo_jobs.py`), separate from the check jobs, so busy check workers never delay or skip them. A job running up to one poll interval late still runs, and several late runs collapse into one, so a slot missed while the machine was paused is caught at most one poll interval late.
+
+### What a reset does
+
+1. Fix the slot it serves as the current slot (a slot that passes during the reset causes one more reset afterwards).
+2. Close the write gate, then wait for writes in progress to finish, up to `DEMO_RESET_WRITE_WAIT_SECONDS`. If they don't finish, the attempt fails.
+3. In one transaction: delete every visitor service and, explicitly, its stored checks; re-apply the seed list to the seeded services (003a); store the slot as the last completed slot. Just before committing, confirm with a fresh query that this process still holds the demo lock (§8). Data changes and the slot are committed together or not at all. Seeded and ordinary services and their checks are kept. (A visitor service on a seed's URL is deleted with the rest; at startup, seeding runs first and adopts it with its history.)
+4. Bring the schedules in line with the database: exactly one job per active service at its current interval, none for deleted or inactive services. Correct jobs are left alone, so their timers don't restart. Reconciliation and the schedule changes of create, update and delete requests take turns, and reconciliation reads the database only once it has its turn. Seeded services created, adopted or reactivated get an immediate first check.
+5. Notify 003b (it clears its per-client attribution), then open the gate.
+
+**Bounds:** every statement of the reset transaction has a database-enforced timeout (`SET LOCAL statement_timeout`) and the session an idle-in-transaction timeout, both equal to `DEMO_RESET_MAX_SECONDS`, and the elapsed time is checked between statements. So a reset holds the database for **less than twice** the maximum duration, even if the process stalls. PostgreSQL 15 has no per-transaction timeout. Nothing else interrupts a reset, except 003d's exit on lock loss, which ends the connection and rolls the transaction back.
+
+**Failure** (an error, a timeout, the write drain, the lock not confirmed): the database stays as it was, the failure is logged (`Demo reset for slot … failed (<reason>); retrying at …`), the schedules are reconciled and the gate opens (no 003b notification), and the reset is retried `DEMO_RESET_RETRY_MINUTES` after the failure was detected, again at that delay while a reset is still due. If reconciliation fails, the error is logged, the gate opens anyway, and reconciliation is retried at every poll.
+
+**Clock moved back:** if the stored slot is later than now, it is replaced by the current slot, with a warning and without a reset. Visitor data from before the jump stays until the next slot.
+
+**Shutdown during a reset:** a stop signal sets a flag (the server's own handler still runs), so writes waiting at the gate get 503 and are not processed. The process doesn't wait for the reset; PostgreSQL rolls back the uncommitted transaction, the slot isn't stored, and the next start catches up.
+
+The reset at maximum size (20 visitor services with 288 checks each, 5 seeds with a week of history) took 0.05–0.08 s on the compose PostgreSQL (`python -m tools.reset_benchmark`).
+
+### Writes during a reset
+
+The write gate (`app/services/demo_gate.py`) is a pure ASGI middleware that runs before routing; spec 003b's rate check will be added in front of it, so a 429 is never held. While a reset runs, non-write requests are served normally. A write (POST, PUT, PATCH or DELETE, any path) waits on the event loop, without occupying a request worker, for up to `DEMO_RESET_WRITE_WAIT_SECONDS`; if the gate opens it is processed normally, with every check (404, 403, caps, duplicates) evaluated after the reset. If it doesn't, or if `DEMO_RESET_MAX_WAITING_WRITES` writes are already waiting:
+
+```
+503  Retry-After: <DEMO_RESET_WRITE_WAIT_SECONDS>
+{"detail": "Demo reset in progress. Retry in a few seconds."}
+```
+
+The write isn't processed. A 503'd write still counts toward 003b's write limit, so retrying at once several times can lead to a 429. A read that overlaps a reset may see some data from before and some from after.
+
+### The notice on `GET /`
+
+While demo mode is on, `GET /` adds two fields, computed from memory only (it never queries the database, so it answers when the database is down):
+
+- `demo_notice`: `Demo data resets every N hours.` (`every 1 hour.` when N is 1);
+- `next_reset_at`: UTC, ISO 8601 to the second with `Z`, rounded up: the next slot when idle; the current time when a reset is due or running; the retry time when a retry is pending.
+
+With demo mode off neither field is present. `GET /` has no response schema (spec 000), so the API schema document is unchanged.
+
+### Checks for deleted services (demo mode on and off)
+
+A check that finishes after its service was deleted (by a reset or a delete request) stores nothing and logs a warning (`Service <id> no longer exists; check result not stored`). The check job re-checks that the service exists before storing; on PostgreSQL an insert racing with the delete waits for it and then fails its foreign key, which is treated the same way. PostgreSQL never reuses service ids. On SQLite (development and tests only) an id can be reused after a delete; accepted.
+
+### Startup time
+
+With the defaults: 003d's lock wait (60 s) + migrations + seed validation (one resolution timeout) + under twice the reset maximum (60 s). The write drain takes no time at startup, because no writes have been admitted. 003d's container healthcheck start period (180 s) is sized from this.
+
+### Owner-approved exception to constitution principle 1
+
+A reset deletes every visitor service together with all of its stored checks. This is a standing exception to principle 1 ("never … drop … a metric"), limited to demo mode, approved by the owner on 2026-11-23 (spec 003c). Seeded services' checks are never deleted, altered or fabricated, and ordinary services' checks are never touched by a reset. Not storing a check whose service was already deleted is not part of the exception: the check belongs to no existing service.
+
+## 10. Known trade-offs
 
 - **Tests run on SQLite** (in memory) with the scheduler mocked; production runs on PostgreSQL. The default suite builds tables from the models, so it cannot see differences between the migration history and the models. That gap is closed by the `migrations` CI job: `python -m tools.schema_check` compares a database built by `alembic upgrade head` with one built from the models, and `pytest -m postgres` exercises the migrations, the metrics/status endpoints and the demo caps and duplicate detection under concurrency on PostgreSQL. Other Postgres-specific behavior in the rest of the suite is still not covered (roadmap spec 006).
 - **Sync SQLAlchemy sessions** in both requests and scheduler threads: simpler than mixing async and threaded code, at the cost of one blocking DB call per operation.

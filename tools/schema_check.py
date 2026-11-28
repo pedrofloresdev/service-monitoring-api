@@ -255,6 +255,7 @@ def snapshot_database(database_url: str) -> SchemaSnapshot:
 
 def build_model_schema(database_url: str) -> None:
     # Imported here so the pure functions above stay importable without the app.
+    import app.db.models.demo_state  # noqa: F401
     import app.db.models.metrics  # noqa: F401
     import app.db.models.services  # noqa: F401
     from app.db.base import Base

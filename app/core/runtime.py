@@ -8,6 +8,9 @@ have the flag.
 
 from __future__ import annotations
 
+import signal
+import threading
+from types import FrameType
 from typing import Protocol
 
 START_COMMAND_MESSAGE = (
@@ -18,6 +21,10 @@ START_COMMAND_MESSAGE = (
 class LockStatus(Protocol):
     def is_held(self) -> bool: ...
 
+
+# Spec 003c RF-13: set by a stop signal, so writes waiting for a reset are not processed.
+# uvicorn finishes in-flight requests before the application's shutdown runs, too late.
+stopping = threading.Event()
 
 _started_by_serve = False
 _demo_lock: LockStatus | None = None
@@ -41,3 +48,25 @@ def set_demo_lock(lock: LockStatus) -> None:
 def demo_lock_is_held() -> bool:
     """A fresh check that this process holds the demo lock (RF-7a); False without a lock."""
     return _demo_lock is not None and _demo_lock.is_held()
+
+
+def wrap_stop_signals() -> None:
+    """Chain a handler that sets `stopping` in front of the server's stop handlers.
+
+    Called from the application's startup, in the main thread, after the server has
+    installed its own handlers; the server restores its saved handlers when it exits.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        return
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        previous = signal.getsignal(signum)
+
+        def handler(number: int, frame: FrameType | None, previous: object = previous) -> None:
+            stopping.set()
+            if callable(previous):
+                previous(number, frame)
+            else:  # the default action: restore it and let it happen
+                signal.signal(number, signal.SIG_DFL)
+                signal.raise_signal(number)
+
+        signal.signal(signum, handler)
