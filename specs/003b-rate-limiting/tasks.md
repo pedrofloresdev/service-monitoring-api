@@ -40,7 +40,7 @@ Rules for every task:
 
     All quality checks are green.
 
-- [ ] **T3. The rate limiter.** Write `tests/test_rate_limiter.py` first, then `app/services/rate_limiter.py` (plan §4.3, §7.2). RF-4, RF-5, RF-11, RNF-2, RNF-3
+- [x] **T3. The rate limiter.** Write `tests/test_rate_limiter.py` first, then `app/services/rate_limiter.py` (plan §4.3, §7.2). RF-4, RF-5, RF-11, RNF-2, RNF-3
   - Done when the tests show, with an injected clock:
     - Each limit at its boundaries.
     - A 429 counts nothing, and a write rejected by the general limit doesn't count toward the write limit.
