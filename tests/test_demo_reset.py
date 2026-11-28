@@ -200,3 +200,332 @@ class TestSeedResult:
     ) -> None:
         ids = demo_seeding.seed_at_startup(DEMO, factory)
         assert len(ids) == 4 and demo_data["seeded"] in ids  # 003a RF-8: all of them
+
+
+# ---------------------------------------------------------------------------
+# The coordinator (RF-4 to RF-6, RF-9, RF-11, RF-12)
+# ---------------------------------------------------------------------------
+
+from datetime import timedelta  # noqa: E402
+
+from sqlalchemy.exc import DBAPIError, OperationalError  # noqa: E402
+
+from app.core.demo_settings import ResetConfig  # noqa: E402
+from app.services.demo_reset import ResetCoordinator, failure_reason  # noqa: E402
+
+CONFIG = ResetConfig(
+    interval_hours=24,
+    anchor_minutes=0,
+    poll_seconds=60,
+    retry_minutes=10,
+    max_seconds=30,
+    write_wait_seconds=5,
+    max_waiting_writes=10,
+)
+
+
+class Clock:
+    def __init__(self, now: datetime) -> None:
+        self.now = now
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+class FakeGate:
+    def __init__(self, events: list[str], drained: bool = True) -> None:
+        self.events = events
+        self.drained = drained
+
+    def close(self) -> None:
+        self.events.append("close")
+
+    def open(self) -> None:
+        self.events.append("open")
+
+    def drain(self, timeout: float) -> bool:
+        self.events.append(f"drain {timeout:g}")
+        return self.drained
+
+
+class Harness:
+    def __init__(
+        self, factory: sessionmaker[Session], now: datetime, last: datetime | None
+    ) -> None:
+        self.factory = factory
+        self.clock = Clock(now)
+        self.events: list[str] = []
+        self.gate = FakeGate(self.events)
+        self.lock_ok = True
+        self.on_lock_check: Callable[[], None] = lambda: None
+        self.reconcile_error: Exception | None = None
+        self.reconciled: list[list[int]] = []
+        self.retries: list[datetime] = []
+        self.coordinator = ResetCoordinator(
+            demo=DEMO,
+            config=CONFIG,
+            session_factory=factory,
+            gate=self.gate,
+            clock=self.clock,
+            lock_check=self._lock_check,
+            reconcile=self._reconcile,
+            schedule_retry=self.retries.append,
+            last_slot=last,
+        )
+        self.coordinator.on_committed.append(lambda: self.events.append("committed"))
+
+    def _lock_check(self) -> bool:
+        self.on_lock_check()
+        return self.lock_ok
+
+    def _reconcile(self, first_check_ids: list[int]) -> None:
+        self.events.append("reconcile")
+        self.reconciled.append(list(first_check_ids))
+        if self.reconcile_error is not None:
+            raise self.reconcile_error
+
+
+NOW = datetime(2026, 11, 28, 15, 0, tzinfo=UTC)
+TODAY = datetime(2026, 11, 28, tzinfo=UTC)
+
+
+def _harness(factory: sessionmaker[Session], last: datetime | None, now: datetime = NOW) -> Harness:
+    return Harness(factory, now, last)
+
+
+class TestDueChecks:
+    def test_first_start_with_an_empty_slot_resets(
+        self, factory: sessionmaker[Session], demo_data: dict[str, int]
+    ) -> None:
+        h = _harness(factory, last=None)
+        outcome = h.coordinator.check_due("startup")
+        assert outcome.ran and outcome.ok
+        assert h.coordinator.last_slot == TODAY and load_last_completed_slot(factory) == TODAY
+        assert h.coordinator.state == "idle"
+
+    def test_after_downtime_several_missed_slots_give_one_reset(
+        self, factory: sessionmaker[Session], demo_data: dict[str, int]
+    ) -> None:
+        h = _harness(factory, last=TODAY - timedelta(days=3))
+        assert h.coordinator.check_due("startup").ran
+        assert h.events.count("close") == 1 and h.coordinator.last_slot == TODAY
+        assert not h.coordinator.check_due("poll").ran  # nothing left to do
+
+    @pytest.mark.parametrize("trigger", ["slot", "poll"])
+    def test_a_new_slot_is_caught_by_the_slot_job_or_the_poll(
+        self, factory: sessionmaker[Session], trigger: str
+    ) -> None:
+        h = _harness(factory, last=TODAY)
+        assert not h.coordinator.check_due(trigger).ran  # type: ignore[arg-type]
+        h.clock.now = TODAY + timedelta(days=1, seconds=30)
+        assert h.coordinator.check_due(trigger).ran  # type: ignore[arg-type]
+        assert h.coordinator.last_slot == TODAY + timedelta(days=1)
+
+    def test_not_due_touches_nothing(self, factory: sessionmaker[Session]) -> None:
+        h = _harness(factory, last=TODAY)
+        assert not h.coordinator.check_due("poll").ran
+        assert h.events == []
+
+    def test_slot_is_fixed_when_the_reset_starts(
+        self, factory: sessionmaker[Session], demo_data: dict[str, int]
+    ) -> None:
+        h = _harness(factory, last=None, now=TODAY + timedelta(hours=23, minutes=59, seconds=59))
+
+        def a_slot_passes() -> None:
+            h.clock.now = TODAY + timedelta(days=1, seconds=5)
+
+        h.on_lock_check = a_slot_passes
+        h.coordinator.check_due("startup")
+        assert h.coordinator.last_slot == TODAY  # the slot fixed at the start (N5)
+        h.on_lock_check = lambda: None
+        assert h.coordinator.check_due("poll").ran  # the newer slot: one more reset
+        assert h.coordinator.last_slot == TODAY + timedelta(days=1)
+
+    def test_nothing_starts_while_a_reset_runs(
+        self, factory: sessionmaker[Session], demo_data: dict[str, int]
+    ) -> None:
+        h = _harness(factory, last=None)
+        nested: list[bool] = []
+
+        def another_trigger() -> None:
+            h.clock.now = NOW - timedelta(days=5)  # even a clock jump back waits its turn
+            nested.append(h.coordinator.check_due("slot").ran)
+            nested.append(h.coordinator.check_due("poll").ran)
+            h.clock.now = NOW
+
+        h.on_lock_check = another_trigger
+        assert h.coordinator.check_due("startup").ran
+        assert nested == [False, False] and h.events.count("close") == 1
+        assert h.coordinator.state == "idle"
+
+
+class TestSuccessAndFailure:
+    def test_success_order_commit_reconcile_notify_open(
+        self, factory: sessionmaker[Session], demo_data: dict[str, int]
+    ) -> None:
+        h = _harness(factory, last=None)
+        committed_before_reconcile: list[datetime | None] = []
+        original = h._reconcile
+
+        def reconcile(ids: list[int]) -> None:
+            committed_before_reconcile.append(load_last_completed_slot(factory))
+            original(ids)
+
+        h.coordinator._reconcile = reconcile
+        outcome = h.coordinator.check_due("poll")
+        assert h.events == ["close", "drain 5", "reconcile", "committed", "open"]
+        assert committed_before_reconcile == [TODAY]
+        assert h.reconciled == [outcome.first_check_ids] and outcome.first_check_ids
+
+    def test_failure_rolls_back_retries_reconciles_and_opens_without_notifying(
+        self,
+        factory: sessionmaker[Session],
+        demo_data: dict[str, int],
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        h = _harness(factory, last=TODAY - timedelta(days=1))
+        h.lock_ok = False
+        before = _snapshot(factory)
+        outcome = h.coordinator.check_due("poll")
+        assert outcome.ran and not outcome.ok
+        assert _snapshot(factory) == before
+        assert h.events == ["close", "drain 5", "reconcile", "open"]
+        assert h.reconciled == [[]]
+        assert h.coordinator.state == "retry_pending"
+        assert h.coordinator.retry_at == NOW + timedelta(minutes=10) and h.retries == [
+            h.coordinator.retry_at
+        ]
+        assert h.coordinator.last_slot == TODAY - timedelta(days=1)
+        [error] = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+        assert "failed (demo lock not confirmed); retrying at 2026-11-28T15:10:00Z" in error
+
+    def test_retry_pending_blocks_slot_and_poll_until_the_retry(
+        self, factory: sessionmaker[Session], demo_data: dict[str, int]
+    ) -> None:
+        h = _harness(factory, last=None)
+        h.lock_ok = False
+        h.coordinator.check_due("startup")
+        h.lock_ok = True
+        assert not h.coordinator.check_due("slot").ran
+        assert not h.coordinator.check_due("poll").ran
+        h.clock.now = NOW + timedelta(minutes=10)
+        assert h.coordinator.check_due("retry").ok
+        assert h.coordinator.state == "idle" and h.coordinator.retry_at is None
+
+    def test_a_failing_retry_schedules_another(
+        self, factory: sessionmaker[Session], demo_data: dict[str, int]
+    ) -> None:
+        h = _harness(factory, last=None)
+        h.lock_ok = False
+        h.coordinator.check_due("startup")
+        h.clock.now = NOW + timedelta(minutes=10)
+        h.coordinator.check_due("retry")
+        assert h.retries == [NOW + timedelta(minutes=10), NOW + timedelta(minutes=20)]
+
+    def test_retry_when_no_longer_due_goes_idle(self, factory: sessionmaker[Session]) -> None:
+        h = _harness(factory, last=None)
+        h.lock_ok = False
+        h.coordinator.check_due("startup")
+        h.coordinator.last_slot = TODAY  # e.g. another path completed it
+        assert not h.coordinator.check_due("retry").ran
+        assert h.coordinator.state == "idle"
+
+    def test_drain_timeout_fails_the_attempt_and_reopens_the_gate(
+        self,
+        factory: sessionmaker[Session],
+        demo_data: dict[str, int],
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        h = _harness(factory, last=None)
+        h.gate.drained = False
+        before = _snapshot(factory)
+        assert not h.coordinator.check_due("startup").ok
+        assert _snapshot(factory) == before and h.events[-1] == "open"
+        assert any("writes still in progress after 5 s" in r.getMessage() for r in caplog.records)
+
+    def test_reconciliation_failure_opens_the_gate_and_is_retried_by_the_poll(
+        self,
+        factory: sessionmaker[Session],
+        demo_data: dict[str, int],
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        h = _harness(factory, last=None)
+        h.reconcile_error = RuntimeError("scheduler down")
+        assert h.coordinator.check_due("poll").ok
+        assert h.events[-1] == "open" and h.coordinator.reconcile_pending
+        assert "Schedule reconciliation failed; retrying at every poll" in [
+            r.getMessage() for r in caplog.records if r.levelname == "ERROR"
+        ]
+        h.reconcile_error = None
+        assert not h.coordinator.check_due("poll").ran  # nothing due, but reconciliation retried
+        assert not h.coordinator.reconcile_pending and h.reconciled[-1] == []
+
+    def test_reconcile_false_at_startup(
+        self, factory: sessionmaker[Session], demo_data: dict[str, int]
+    ) -> None:
+        h = _harness(factory, last=None)
+        outcome = h.coordinator.check_due("startup", reconcile=False)
+        assert outcome.ok and "reconcile" not in h.events and outcome.first_check_ids
+
+    def test_a_failing_notification_does_not_break_the_reset(
+        self, factory: sessionmaker[Session], demo_data: dict[str, int]
+    ) -> None:
+        h = _harness(factory, last=None)
+
+        def broken() -> None:
+            raise RuntimeError("boom")
+
+        h.coordinator.on_committed.insert(0, broken)
+        assert h.coordinator.check_due("poll").ok and h.events[-1] == "open"
+
+
+class TestClockMovedBack:
+    def test_later_slot_is_replaced_without_a_reset(
+        self,
+        factory: sessionmaker[Session],
+        demo_data: dict[str, int],
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        h = _harness(factory, last=TODAY + timedelta(days=2))
+        before = _snapshot(factory)[:2]
+        assert not h.coordinator.check_due("poll").ran
+        assert h.coordinator.last_slot == TODAY and load_last_completed_slot(factory) == TODAY
+        assert _snapshot(factory)[:2] == before and h.events == []
+        assert any(
+            r.levelname == "WARNING" and "later than now" in r.getMessage() for r in caplog.records
+        )
+
+
+class TestFailureReason:
+    def test_reset_failed(self) -> None:
+        assert failure_reason(ResetFailed("exceeded 30 s")) == "exceeded 30 s"
+
+    def test_statement_timeout(self) -> None:
+        class Canceled(Exception):
+            pgcode = "57014"
+
+        assert failure_reason(OperationalError("SELECT", {}, Canceled())) == "statement timeout"
+
+    def test_stalled_transaction(self) -> None:
+        error = DBAPIError("SELECT", {}, Exception("server closed the connection unexpectedly"))
+        assert failure_reason(error) == "stalled in transaction"
+
+    def test_other_errors_report_the_class(self) -> None:
+        assert failure_reason(RuntimeError("x")) == "RuntimeError"
+        assert failure_reason(DBAPIError("SELECT", {}, ValueError("x"))) == "ValueError"
+
+
+class TestNotice:
+    def test_each_state(self, factory: sessionmaker[Session], demo_data: dict[str, int]) -> None:
+        h = _harness(factory, last=TODAY)
+        assert h.coordinator.notice(NOW) == {
+            "demo_notice": "Demo data resets every 24 hours.",
+            "next_reset_at": "2026-11-29T00:00:00Z",
+        }
+        h.coordinator.last_slot = TODAY - timedelta(days=1)  # due
+        assert h.coordinator.notice(NOW)["next_reset_at"] == "2026-11-28T15:00:00Z"
+        h.lock_ok = False
+        h.coordinator.check_due("poll")  # now retry pending
+        assert h.coordinator.notice(NOW)["next_reset_at"] == "2026-11-28T15:10:00Z"
+        h.coordinator.state = "running"
+        assert h.coordinator.notice(NOW)["next_reset_at"] == "2026-11-28T15:00:00Z"

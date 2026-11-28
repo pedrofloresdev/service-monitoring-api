@@ -83,7 +83,7 @@ Rules for every task:
 
     The 003a seeding tests pass unchanged, and all quality checks are green.
 
-- [ ] **T7. The coordinator.** Add `ResetCoordinator.check_due`, the clock-back replacement, the retry, reconciliation with `reconcile_pending`, and the `on_committed` callbacks (plan §4.3, §7.2, §7.5). Tests first in `tests/test_demo_reset.py`, with an injected clock, gate, lock check, reconciler and retry scheduler. RF-4, RF-5, RF-6, RF-9, RF-11
+- [x] **T7. The coordinator.** Add `ResetCoordinator.check_due`, the clock-back replacement, the retry, reconciliation with `reconcile_pending`, and the `on_committed` callbacks (plan §4.3, §7.2, §7.5). Tests first in `tests/test_demo_reset.py`, with an injected clock, gate, lock check, reconciler and retry scheduler. RF-4, RF-5, RF-6, RF-9, RF-11
   - Done when the tests show:
     - Due cases: first start (empty slot), after downtime, at a slot, by the poll after a missed slot, and several missed slots giving one reset.
     - The slot fixed at start, with a newer slot after a long reset giving one more reset.
