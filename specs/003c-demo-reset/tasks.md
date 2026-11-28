@@ -127,7 +127,7 @@ Rules for every task:
     - `python -m tools.reset_benchmark` runs against the compose database, and its time is recorded for T10 (target under 2 s);
     - the default suite and the quality checks are green.
 
-- [ ] **T10. Docs, constitution, validation.** Update:
+- [x] **T10. Docs, constitution, validation.** Update:
   - `docs/architecture.md`: new §9 "Periodic reset (spec 003c)", pointers from §7 and §8, and the trade-offs moved to §10;
   - `docs/SPEC.md`: a scope line;
   - `README.md`: a "Periodic reset" summary, the settings and the updated warning;

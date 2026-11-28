@@ -1,6 +1,6 @@
 # Validation - 003c Demo mode: periodic reset and notice
 
-**Verdict: PENDING CI and `/sdd-validate`.**
+**Verdict: PENDING `/sdd-validate`.** CI: PR #10 run 46182858088 on `8bc5c1e`, all 5 checks pass (lint, format, typecheck, test, migrations).
 
 Local evidence was collected on 2026-11-28 on WSL2, with Python 3.11, Docker and PostgreSQL 15.19. `/sdd-validate` re-runs everything rather than trusting this file.
 
@@ -30,7 +30,7 @@ Commits:
 | Visitor data is removed. Seeded and ordinary services keep their checks | PASS | `TestResetTransaction` covers deleted visitor services and their checks, kept seeded and ordinary checks, and seeds corrected, adopted, reactivated and created. PostgreSQL `test_reset_commits_data_and_slot_together`. Compose: visitor services deleted at startup and at the slot; seed `Example` kept |
 | Writes during a reset either complete after it or get the 503 within the write wait. Excess waiting writes get the 503 at once | PASS | `tests/test_demo_gate.py` covers proceeding when the gate opens, the 503 body and `Retry-After` after the wait, the waiting limit rejecting at once, reads served, and a 429 never held. Compose: during the held reset, `POST` returned `503` after 5.0 s with `retry-after: 5` and the exact body; after the reset, a `POST` returned 201 |
 | `GET /` shows the notice and the correct `next_reset_at` in each state in demo mode, and is unchanged with demo mode off | PASS | `TestRootNotice` covers idle, due, running and retry pending, never touching the database, and the fields absent with demo mode off. The OpenAPI snapshot is unchanged. Compose: `Demo data resets every 24 hours.` with the next midnight; `every 1 hour.` with the next hourly slot; the current time during the held reset (`2026-11-28T19:37:04Z`); the following slot after it |
-| The RNF-3 benchmark is measured and recorded. Docs, the constitution's exceptions list and the AGENTS.md note are updated per RF-15. Quality checks green in CI | PASS (local), PENDING (CI) | Benchmark: three runs of `python -m tools.reset_benchmark` took 0.051 s, 0.077 s and 0.066 s, against a target under 2 s. Each run deleted 20 visitor services and 5760 checks and kept 5 seeds with 2016 checks each. Docs: `docs/architecture.md` §9 (with pointers from §2, §7 and §8), `docs/SPEC.md`, the README "Periodic reset" section, the `docs/constitution.md` "Approved exceptions" list (specs 001 and 003c, no principle text changed), the `AGENTS.md` `GET /` note, and `.env.example`. Local checks: listed below |
+| The RNF-3 benchmark is measured and recorded. Docs, the constitution's exceptions list and the AGENTS.md note are updated per RF-15. Quality checks green in CI | PASS | Benchmark: three runs of `python -m tools.reset_benchmark` took 0.051 s, 0.077 s and 0.066 s, against a target under 2 s. Each run deleted 20 visitor services and 5760 checks and kept 5 seeds with 2016 checks each. Docs: `docs/architecture.md` §9 (with pointers from §2, §7 and §8), `docs/SPEC.md`, the README "Periodic reset" section, the `docs/constitution.md` "Approved exceptions" list (specs 001 and 003c, no principle text changed), the `AGENTS.md` `GET /` note, and `.env.example`. Local checks: listed below |
 
 ### Evidence for the first criterion
 
@@ -79,7 +79,7 @@ Commits:
 | RNF-4 | PASS | Injected clock and waiters. Real waits only where a real scheduler is required (RNF-6) |
 | RNF-5 | PASS | `tests/postgres/test_demo_reset.py` (7 tests) |
 | RNF-6 | PASS | `test_schedule_reconcile.py`, `test_demo_jobs.py` with real `BackgroundScheduler`s |
-| RNF-7 | PASS (local), PENDING (CI) | `ruff check .` is clean and `ruff format --check .` reports 119 files formatted. `mypy` finds no issues in 76 files. `pytest`: 820 passed, coverage at or above the floor. `python -m tools.schema_check` reports no differences. `pytest -m postgres --no-cov`: 41 passed |
+| RNF-7 | PASS | `ruff check .` is clean and `ruff format --check .` reports 119 files formatted. `mypy` finds no issues in 76 files. `pytest`: 820 passed, coverage at or above the floor. `python -m tools.schema_check` reports no differences. `pytest -m postgres --no-cov`: 41 passed |
 | RNF-8 | PASS | Each listed item maps to the tests above |
 
 ## Notes
@@ -94,5 +94,4 @@ Commits:
 
 ## Pending
 
-1. Push and open the PR (owner confirmation); CI green; tick T10.
-2. `/sdd-validate 003c-demo-reset`.
+1. `/sdd-validate 003c-demo-reset`.
