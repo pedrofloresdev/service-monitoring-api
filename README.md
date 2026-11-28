@@ -273,7 +273,7 @@ With `docker compose`, the API container's `DATABASE_URL` is set in `docker-comp
 
 ## Running a public demo
 
-> **Not ready for public use yet.** Demo mode gives you protected example services and capped visitor writes (spec 003a) in a single enforced process (spec 003d), with visitor data removed periodically (spec 003c). A public deployment also needs rate limiting (spec 003b), which is not implemented yet.
+> Demo mode gives you protected example services and capped visitor writes (spec 003a) in a single enforced process (spec 003d), with visitor data removed periodically (spec 003c) and per-client rate limits (spec 003b). Before deploying publicly, set the proxy hop count for your host (see "Rate limits") and use a stop-first deploy (see "One process only").
 
 Turn it on in `.env` and list the example services:
 
@@ -344,6 +344,30 @@ Every visitor service and its checks are removed at fixed UTC slots: daily at 00
 | `DEMO_RESET_MAX_WAITING_WRITES` | `10` | Writes allowed to wait at once (1–100) |
 
 Reset deletion of visitor checks is an owner-approved exception to the constitution (see `docs/constitution.md`). Full reference: [docs/architecture.md §9](docs/architecture.md#9-periodic-reset-spec-003c).
+
+### Rate limits
+
+Each client gets a request budget over a sliding window, with a smaller budget for writes (POST, PUT, PATCH, DELETE), and may hold at most `DEMO_PER_CLIENT_VISITOR_CAP` visitor services (`409` beyond that, released on delete and at each reset).
+
+- Too many requests get `429` with `Retry-After` and a message naming the exceeded limit. Requests answered `429` don't count.
+- `/health` is never limited: **point platform health probes at `/health`**. Everything else counts, including `GET /` and the docs.
+- **Behind a proxy**, set `DEMO_TRUSTED_PROXY_HOPS` to the number of proxies that append `X-Forwarded-For` (usually 1) and make the app reachable only through them. Left at 0, every visitor shares the proxy's address and one budget; at 0, `X-Forwarded-For` is ignored, so it can't be forged.
+- IPv6 clients are grouped by `DEMO_IPV6_PREFIX_LENGTH` (default /64). A client without an IP address (for example a Unix socket) is `unknown`.
+- Limits and attribution are kept in memory in the single demo process and reset on restart. With the defaults, 10,000 clients use about 35 MB; the client idle longest is dropped first beyond `DEMO_RATE_MAX_CLIENTS`. Client addresses are never stored or logged (the server's access log is off in demo mode).
+
+| Variable | Default | Description |
+|---|---|---|
+| `DEMO_RATE_GENERAL_LIMIT` | `60` | Requests per client per window (1–1000) |
+| `DEMO_RATE_GENERAL_WINDOW_SECONDS` | `60` | General window (1–3600) |
+| `DEMO_RATE_WRITE_LIMIT` | `10` | Write requests per client per window (1–1000) |
+| `DEMO_RATE_WRITE_WINDOW_SECONDS` | `60` | Write window (1–3600) |
+| `DEMO_PER_CLIENT_VISITOR_CAP` | `3` | Visitor services per client (1 to `DEMO_GLOBAL_VISITOR_CAP`) |
+| `DEMO_TRUSTED_PROXY_HOPS` | `0` | Proxies in front of the app that append `X-Forwarded-For` (0–10) |
+| `DEMO_MAX_FORWARDED_ENTRIES` | `100` | `X-Forwarded-For` entries read, from the right (10–1000) |
+| `DEMO_IPV6_PREFIX_LENGTH` | `64` | IPv6 grouping prefix (32–128) |
+| `DEMO_RATE_MAX_CLIENTS` | `10000` | Clients tracked at once (100–100000) |
+
+Full reference: [docs/architecture.md §10](docs/architecture.md#10-rate-limiting-and-client-identification-spec-003b).
 
 ---
 

@@ -177,7 +177,7 @@ Existing services are never changed, deactivated or deleted because of their URL
 
 ## 7. Demo mode (spec 003a)
 
-Demo mode lets the API run as a demo with example services that visitors can look at but not change, plus a small, capped space where visitors can add their own services. It is off by default. Demo mode runs only under the project start command, which guarantees a single process (spec 003d, §8), and visitor data is removed at fixed UTC slots (spec 003c, §9). **It is not yet enough for a public deployment:** spec 003b (rate limiting) is needed too.
+Demo mode lets the API run as a demo with example services that visitors can look at but not change, plus a small, capped space where visitors can add their own services. It is off by default. Demo mode runs only under the project start command, which guarantees a single process (spec 003d, §8), visitor data is removed at fixed UTC slots (spec 003c, §9), and every client has rate limits and a per-client visitor-service cap (spec 003b, §10). Together, specs 003a to 003d make the API deployable as a public demo; follow the deployment notes in §8 and §10.
 
 ### Settings
 
@@ -226,7 +226,7 @@ Seeded services get no generated, backfilled or altered metrics; their history c
 
 **Error order** (the first that applies wins; a rejected request changes nothing, schedule included):
 
-- Create: 422 request validation (including spec 002's literal check) → 422 demo minimum interval → 409 global cap → (409 per-client cap, spec 003b) → 409 per-host cap → 422 spec 002 hostname check → 409 duplicate URL.
+- Create: 422 request validation (including spec 002's literal check) → 422 demo minimum interval → 409 global cap → 409 per-client cap (spec 003b, §10) → 409 per-host cap → 422 spec 002 hostname check → 409 duplicate URL.
 - Update: 422 request validation → 404 → 403 → 422 demo minimum interval → 409 per-host cap → 422 spec 002 hostname check → 409 duplicate URL.
 - Delete: 422 request validation → 404 → 403.
 
@@ -258,7 +258,7 @@ The container and the docs start the API with this command (`app/serve.py`), in 
 | Step | Demo mode off | Demo mode on |
 |---|---|---|
 | 1 | load settings and `PORT` | load settings, check `WEB_CONCURRENCY` (unset or empty = 1; must be decimal digits ≥ 1; above 1 refuses), then `PORT` |
-| 2 | — | validate every demo setting (003a, 003d and 003c; 003b adds its own), all errors at once |
+| 2 | — | validate every demo setting (003a, 003d, 003c and 003b), all errors at once |
 | 3 | — | require PostgreSQL |
 | 4 | — | take the demo lock (below) |
 | 5 | — | start the heartbeat |
@@ -354,7 +354,7 @@ The slot, poll and retry jobs run in their own scheduler (`app/workers/demo_jobs
 2. Close the write gate, then wait for writes in progress to finish, up to `DEMO_RESET_WRITE_WAIT_SECONDS`. If they don't finish, the attempt fails.
 3. In one transaction: delete every visitor service and, explicitly, its stored checks; re-apply the seed list to the seeded services (003a); store the slot as the last completed slot. Just before committing, confirm with a fresh query that this process still holds the demo lock (§8). Data changes and the slot are committed together or not at all. Seeded and ordinary services and their checks are kept. (A visitor service on a seed's URL is deleted with the rest; at startup, seeding runs first and adopts it with its history.)
 4. Bring the schedules in line with the database: exactly one job per active service at its current interval, none for deleted or inactive services. Correct jobs are left alone, so their timers don't restart. Reconciliation and the schedule changes of create, update and delete requests take turns, and reconciliation reads the database only once it has its turn. Seeded services created, adopted or reactivated get an immediate first check.
-5. Notify 003b (it clears its per-client attribution), then open the gate.
+5. Notify 003b (it clears its per-client attribution, §10), then open the gate.
 
 **Bounds:** every statement of the reset transaction has a database-enforced timeout (`SET LOCAL statement_timeout`) and the session an idle-in-transaction timeout, both equal to `DEMO_RESET_MAX_SECONDS`, and the elapsed time is checked between statements. So a reset holds the database for **less than twice** the maximum duration, even if the process stalls. PostgreSQL 15 has no per-transaction timeout. Nothing else interrupts a reset, except 003d's exit on lock loss, which ends the connection and rolls the transaction back.
 
@@ -368,7 +368,7 @@ The reset at maximum size (20 visitor services with 288 checks each, 5 seeds wit
 
 ### Writes during a reset
 
-The write gate (`app/services/demo_gate.py`) is a pure ASGI middleware that runs before routing; spec 003b's rate check will be added in front of it, so a 429 is never held. While a reset runs, non-write requests are served normally. A write (POST, PUT, PATCH or DELETE, any path) waits on the event loop, without occupying a request worker, for up to `DEMO_RESET_WRITE_WAIT_SECONDS`; if the gate opens it is processed normally, with every check (404, 403, caps, duplicates) evaluated after the reset. If it doesn't, or if `DEMO_RESET_MAX_WAITING_WRITES` writes are already waiting:
+The write gate (`app/services/demo_gate.py`) is a pure ASGI middleware that runs before routing; spec 003b's rate check runs in front of it (§10), so a 429 is never held. While a reset runs, non-write requests are served normally. A write (POST, PUT, PATCH or DELETE, any path) waits on the event loop, without occupying a request worker, for up to `DEMO_RESET_WRITE_WAIT_SECONDS`; if the gate opens it is processed normally, with every check (404, 403, caps, duplicates) evaluated after the reset. If it doesn't, or if `DEMO_RESET_MAX_WAITING_WRITES` writes are already waiting:
 
 ```
 503  Retry-After: <DEMO_RESET_WRITE_WAIT_SECONDS>
@@ -398,7 +398,74 @@ With the defaults: 003d's lock wait (60 s) + migrations + seed validation (one r
 
 A reset deletes every visitor service together with all of its stored checks. This is a standing exception to principle 1 ("never … drop … a metric"), limited to demo mode, approved by the owner on 2026-11-23 (spec 003c). Seeded services' checks are never deleted, altered or fabricated, and ordinary services' checks are never touched by a reset. Not storing a check whose service was already deleted is not part of the exception: the check belongs to no existing service.
 
-## 10. Known trade-offs
+## 10. Rate limiting and client identification (spec 003b)
+
+While demo mode is on, every client gets a request budget, with a smaller budget for writes, and its own cap on visitor services. While demo mode is off, nothing in this section applies (no limiter, no client identification, no per-client cap).
+
+### Settings (read only while demo mode is on)
+
+| Setting | Default | Valid values |
+|---|---|---|
+| `DEMO_RATE_GENERAL_LIMIT` | `60` | 1–1000 requests |
+| `DEMO_RATE_GENERAL_WINDOW_SECONDS` | `60` | 1–3600 |
+| `DEMO_RATE_WRITE_LIMIT` | `10` | 1–1000 requests |
+| `DEMO_RATE_WRITE_WINDOW_SECONDS` | `60` | 1–3600 |
+| `DEMO_PER_CLIENT_VISITOR_CAP` | `3` | 1 to `DEMO_GLOBAL_VISITOR_CAP` (the error names both variables) |
+| `DEMO_TRUSTED_PROXY_HOPS` | `0` | 0–10 |
+| `DEMO_MAX_FORWARDED_ENTRIES` | `100` | 10–1000 |
+| `DEMO_IPV6_PREFIX_LENGTH` | `64` | 32–128 |
+| `DEMO_RATE_MAX_CLIENTS` | `10000` | 100–100000 |
+
+Integers use decimal digits only; invalid values stop startup, reported together with the other demo settings by the start command (§8).
+
+### Which requests count
+
+- **Liveness**: the exact path `/health`, any method, any query string. Never counted, so **platform health probes should use `/health`**. (`/health/` and `/Health` are counted.) `/health` touches neither the database nor the scheduler.
+- **Write**: POST, PUT, PATCH or DELETE on any path (unknown paths too), by method alone. It counts toward both the general and the write limit.
+- **Every other HTTP request counts toward the general limit**: `GET /`, the interactive docs and the API schema document, unknown paths, `HEAD` and `OPTIONS`. Opening the docs makes about 3 counted requests (the page, the schema and the browser's `/favicon.ico`).
+
+### Limits and the 429
+
+Both limits are **sliding windows** over accepted requests: a request accepted at time `t` counts while `now − t < W` (monotonic clock); one exactly `W` seconds old no longer counts. A request answered 429 counts toward nothing; an accepted request counts whatever happens next (any status, a disconnect, a 503 from the reset gate). For a write, both limits are evaluated, so the 429 names every exceeded one.
+
+The check runs in the outermost middleware (`app/services/rate_middleware.py`), before routing, error handling and the reset's write gate (§9), so a 429 is never held by a reset and comes before every other response of §7:
+
+```
+429  Retry-After: <S>   content-type: application/json
+{"detail": "Rate limit exceeded: general limit (60 requests per 60 s) and write limit (10 requests per 60 s). Retry after 12 seconds."}
+```
+
+`<S>` is the time until every exceeded limit would accept the request (`oldest + W − now` for each, rounded up, at least 1, the largest). Only the exceeded limits are listed, general first; `second` when S is 1. A `HEAD` request gets the same status and headers with no body. Long windows give long `Retry-After` values. Rate limiting never makes a request wait: each counted request is accepted or rejected at once.
+
+If the limiter itself fails, the error is logged (class only, no address) and the request is processed uncounted (**fail open**), a deliberate trade of some protection for availability.
+
+### Client identification
+
+The client address is:
+- **`DEMO_TRUSTED_PROXY_HOPS=0` (default)**: the connection address. `X-Forwarded-For` is ignored, so a forged header changes nothing.
+- **`DEMO_TRUSTED_PROXY_HOPS=N`**: all `X-Forwarded-For` lines are joined, split by commas, trimmed, empty entries dropped, the last `DEMO_MAX_FORWARDED_ENTRIES` kept, and the **N-th entry from the right** taken (N = 1 is the one the nearest proxy added). Accepted entries: strict dotted-quad IPv4 (no leading zeros) with an optional `:port`, never bracketed; any RFC 4291 IPv6 text, optionally bracketed, with `:port` only when bracketed. Ports are 1–65535 without leading zeros. Zone IDs and anything else are invalid. A missing header, fewer than N entries or an invalid selected entry fall back to the connection address; an invalid entry logs `Ignored an invalid X-Forwarded-For entry; using the connection address` at most once a minute.
+
+**Setting N for a deployment:** set it to the number of proxies in front of the app that append to `X-Forwarded-For` (typically 1 for a single platform load balancer), and make the app **reachable only through those proxies**, otherwise a client can forge its identity. Left at 0 behind a proxy, every visitor shares the proxy's address and one budget. A proxy that replaces the header instead of appending, with N set too high, makes everyone fall back to the proxy's address.
+
+The address becomes a **client**: an IPv4 address is a client by itself; an IPv4-mapped IPv6 address (`::ffff:a.b.c.d`) is the IPv4 client; any other IPv6 address is grouped by its first `DEMO_IPV6_PREFIX_LENGTH` bits (NAT64, 6to4 and similar forms stay IPv6); a missing or non-IP connection address (for example a Unix socket) is the single client **`unknown`**, with one budget and one per-client cap. Behind a Unix socket with 0 hops, every request is `unknown`; use a TCP proxy with N hops instead. Locally, Docker Desktop or WSL port publishing can make every request come from the Docker gateway, so all local requests share one client.
+
+### Server options in demo mode
+
+The start command (§8) runs uvicorn with `proxy_headers=False`, so the server never rewrites the connection address from forwarding headers (the app does its own identification), and `access_log=False`, so client addresses are not written to the server log. Demo mode runs only through that command (start marker, §8). With demo mode off the server options are as before.
+
+### Per-client visitor-service cap
+
+A create from a client that already has `DEMO_PER_CLIENT_VISITOR_CAP` attributed visitor services gets `409 {"detail": "Demo limit reached: at most <C> visitor services per client."}`, checked in the §7 order (global cap → per-client cap → per-host cap), before the hostname lookup, and again in the atomic store step. That step now always takes a process-wide lock (plus the PostgreSQL advisory lock), so the cap re-checks, the store, the commit and recording the attribution happen as one serialized step; deletes remove attribution inside the same kind of step, so a create never sees a stale count. A committed reset clears all attribution (§9). Failed requests or resets change no attribution, and updates never do. Another client may delete a visitor service (no accounts); the creator's count drops when the delete commits. A deactivated visitor service still counts until deleted or reset.
+
+### State, memory and privacy
+
+Counters and attribution live **in memory, in the single demo process** (§8), and are lost on restart. After a restart, visitor services that survived count only toward the global and per-host caps until deleted or reset, so a client may hold more than the per-client cap until the next reset. If the owner changes `DEMO_TRUSTED_PROXY_HOPS` or `DEMO_IPV6_PREFIX_LENGTH`, attribution recorded under the old keys stays until those services are deleted or reset.
+
+For each client and limit, at most L timestamps are kept (L = that limit), so memory is at most `DEMO_RATE_MAX_CLIENTS × (general limit + write limit)` timestamps plus attribution. With the maximum settings that is about 2×10^8 timestamps, several gigabytes; with the defaults, 10,000 clients with full windows used 34.9 MB (`python -m tools.rate_benchmark`). Counters of a client are dropped once its windows hold no requests, by a light sweep every general window (failures are logged and never affect requests). When a new client would exceed `DEMO_RATE_MAX_CLIENTS`, the counters of the client tracked longest without a request are dropped first; an evicted client starts a fresh window and may pass sooner than its `Retry-After` said. Attribution is never evicted (the global cap bounds it). The limit check added 8–9 µs per request at the 95th percentile in the benchmark.
+
+Client addresses are never stored in the database or written to the application's logs.
+
+## 11. Known trade-offs
 
 - **Tests run on SQLite** (in memory) with the scheduler mocked; production runs on PostgreSQL. The default suite builds tables from the models, so it cannot see differences between the migration history and the models. That gap is closed by the `migrations` CI job: `python -m tools.schema_check` compares a database built by `alembic upgrade head` with one built from the models, and `pytest -m postgres` exercises the migrations, the metrics/status endpoints and the demo caps and duplicate detection under concurrency on PostgreSQL. Other Postgres-specific behavior in the rest of the suite is still not covered (roadmap spec 006).
 - **Sync SQLAlchemy sessions** in both requests and scheduler threads: simpler than mixing async and threaded code, at the cost of one blocking DB call per operation.
