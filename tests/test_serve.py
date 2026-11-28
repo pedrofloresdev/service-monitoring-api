@@ -26,6 +26,7 @@ ENV_VARS = (
     "DEMO_GLOBAL_VISITOR_CAP",
     "DEMO_LOCK_WAIT_SECONDS",
     "DEMO_LOCK_NAME",
+    "DEMO_RESET_ANCHOR",
     "WEB_CONCURRENCY",
     "PORT",
 )
@@ -305,11 +306,17 @@ class TestDemoModeOn:
     def test_every_invalid_demo_setting_at_once(
         self, harness: Harness, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
-        _demo_env(monkeypatch, DEMO_GLOBAL_VISITOR_CAP="0", DEMO_LOCK_WAIT_SECONDS="x")
+        _demo_env(
+            monkeypatch,
+            DEMO_GLOBAL_VISITOR_CAP="0",
+            DEMO_LOCK_WAIT_SECONDS="x",
+            DEMO_RESET_ANCHOR="7:00",
+        )
         assert harness.main() == 1
         [message] = _errors(caplog)
         assert message.startswith("Invalid demo settings:")
-        assert "DEMO_GLOBAL_VISITOR_CAP" in message and "DEMO_LOCK_WAIT_SECONDS" in message
+        for name in ("DEMO_GLOBAL_VISITOR_CAP", "DEMO_LOCK_WAIT_SECONDS", "DEMO_RESET_ANCHOR"):
+            assert name in message
         assert harness.steps == ["settings"]
 
     def test_postgresql_is_required(

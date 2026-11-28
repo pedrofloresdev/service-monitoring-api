@@ -13,8 +13,10 @@ from app.core.demo_settings import (
     DemoConfig,
     DemoConfigError,
     LockConfig,
+    ResetConfig,
     load_demo_config,
     load_lock_config,
+    load_reset_config,
     validate_demo_settings,
 )
 from app.services.demo_rules import SeedDefinition
@@ -32,6 +34,13 @@ DEMO_VARS = (
     "DEMO_LOCK_TIMEOUT_SECONDS",
     "DEMO_LOCK_KEEPALIVE_SECONDS",
     "DEMO_LOCK_NAME",
+    "DEMO_RESET_INTERVAL_HOURS",
+    "DEMO_RESET_ANCHOR",
+    "DEMO_RESET_POLL_SECONDS",
+    "DEMO_RESET_RETRY_MINUTES",
+    "DEMO_RESET_MAX_SECONDS",
+    "DEMO_RESET_WRITE_WAIT_SECONDS",
+    "DEMO_RESET_MAX_WAITING_WRITES",
 )
 
 
@@ -86,6 +95,8 @@ class TestDemoModeFlag:
                 "DEMO_LOCK_WAIT_SECONDS": "-1",
                 "DEMO_LOCK_TIMEOUT_SECONDS": "99",
                 "DEMO_LOCK_NAME": "bad name!",
+                "DEMO_RESET_ANCHOR": "25:00",
+                "DEMO_RESET_INTERVAL_HOURS": "0",
             }
         )
         assert result.returncode == 0, result.stderr
@@ -198,16 +209,79 @@ class TestLockSettings:
         ]
 
 
-class TestValidateDemoSettings:
-    def test_returns_both_configs(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("DEMO_SEED_SERVICES", SEED)
-        demo, lock = validate_demo_settings()
-        assert demo.global_cap == 20 and lock.name == "service-monitoring-api-demo"
+class TestResetSettings:
+    def test_defaults(self) -> None:
+        assert load_reset_config() == ResetConfig(
+            interval_hours=24,
+            anchor_minutes=0,
+            poll_seconds=60,
+            retry_minutes=10,
+            max_seconds=30,
+            write_wait_seconds=5,
+            max_waiting_writes=10,
+        )
 
-    def test_reports_003a_and_003d_errors_together(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_custom_values(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        for name, value in {
+            "DEMO_RESET_INTERVAL_HOURS": "168",
+            "DEMO_RESET_ANCHOR": "23:59",
+            "DEMO_RESET_POLL_SECONDS": "10",
+            "DEMO_RESET_RETRY_MINUTES": "1440",
+            "DEMO_RESET_MAX_SECONDS": "600",
+            "DEMO_RESET_WRITE_WAIT_SECONDS": "60",
+            "DEMO_RESET_MAX_WAITING_WRITES": "1",
+        }.items():
+            monkeypatch.setenv(name, value)
+        assert load_reset_config() == ResetConfig(168, 1439, 10, 1440, 600, 60, 1)
+
+    @pytest.mark.parametrize(
+        ("name", "raw"),
+        [
+            ("DEMO_RESET_INTERVAL_HOURS", "0"),
+            ("DEMO_RESET_INTERVAL_HOURS", "169"),
+            ("DEMO_RESET_POLL_SECONDS", "9"),
+            ("DEMO_RESET_POLL_SECONDS", "3601"),
+            ("DEMO_RESET_RETRY_MINUTES", "0"),
+            ("DEMO_RESET_RETRY_MINUTES", "1441"),
+            ("DEMO_RESET_MAX_SECONDS", "0"),
+            ("DEMO_RESET_MAX_SECONDS", "601"),
+            ("DEMO_RESET_WRITE_WAIT_SECONDS", "0"),
+            ("DEMO_RESET_WRITE_WAIT_SECONDS", "61"),
+            ("DEMO_RESET_MAX_WAITING_WRITES", "0"),
+            ("DEMO_RESET_MAX_WAITING_WRITES", "101"),
+            ("DEMO_RESET_MAX_SECONDS", "+30"),
+        ],
+    )
+    def test_out_of_range_or_not_digits(
+        self, monkeypatch: pytest.MonkeyPatch, name: str, raw: str
+    ) -> None:
+        monkeypatch.setenv(name, raw)
+        with pytest.raises(DemoConfigError) as exc:
+            load_reset_config()
+        assert len(exc.value.errors) == 1 and exc.value.errors[0].startswith(f"{name}: ")
+
+    @pytest.mark.parametrize("raw", ["24:00", "7:00", "07:0", "07:00 ", ""])
+    def test_invalid_anchor(self, monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+        monkeypatch.setenv("DEMO_RESET_ANCHOR", raw)
+        with pytest.raises(DemoConfigError) as exc:
+            load_reset_config()
+        assert exc.value.errors == ["DEMO_RESET_ANCHOR: must be a UTC time of day written as HH:MM"]
+
+
+class TestValidateDemoSettings:
+    def test_returns_every_config(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("DEMO_SEED_SERVICES", SEED)
+        demo, lock, reset = validate_demo_settings()
+        assert demo.global_cap == 20 and lock.name == "service-monitoring-api-demo"
+        assert reset.interval_hours == 24
+
+    def test_reports_003a_003d_and_003c_errors_together(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         monkeypatch.setenv("DEMO_GLOBAL_VISITOR_CAP", "0")
         monkeypatch.setenv("DEMO_LOCK_WAIT_SECONDS", "x")
         monkeypatch.setenv("DEMO_LOCK_NAME", "bad name")
+        monkeypatch.setenv("DEMO_RESET_ANCHOR", "7:00")
         with pytest.raises(DemoConfigError) as exc:
             validate_demo_settings()
         prefixes = [error.split(":")[0] for error in exc.value.errors]
@@ -216,6 +290,7 @@ class TestValidateDemoSettings:
             "DEMO_GLOBAL_VISITOR_CAP",
             "DEMO_LOCK_WAIT_SECONDS",
             "DEMO_LOCK_NAME",
+            "DEMO_RESET_ANCHOR",
         ]
         assert str(exc.value).startswith("Invalid demo settings:")
 

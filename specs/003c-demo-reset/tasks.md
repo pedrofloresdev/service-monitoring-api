@@ -13,7 +13,7 @@ Rules for every task:
 
 ## Tasks
 
-- [ ] **T1. Pure reset rules and reset settings, test first.**
+- [x] **T1. Pure reset rules and reset settings, test first.**
   - Write `tests/test_demo_reset_rules.py` first, then `app/services/demo_reset_rules.py` (plan §6).
   - Add the seven `DEMO_RESET_*` settings, `ResetConfig` and `load_reset_config` to `app/core/demo_settings.py`, and extend `validate_demo_settings` (plan §4.1).
   - Add the commented settings to `.env.example`.

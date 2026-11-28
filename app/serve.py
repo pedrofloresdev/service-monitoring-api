@@ -211,7 +211,7 @@ def _demo(
         return 1
     port = parse_port(os.environ.get("PORT"))  # after WEB_CONCURRENCY, which comes first
     try:
-        _, lock_config = validate_demo_settings()  # every error at once
+        _, lock_config, _ = validate_demo_settings()  # every error at once
     except DemoConfigError as exc:
         logger.error("%s", exc)
         return 1
