@@ -1,6 +1,13 @@
 # Validation - 003c Demo mode: periodic reset and notice
 
-**Verdict: PENDING re-validation.**
+**Verdict (2026-11-28): SPEC FULFILLED.**
+- Re-validation (reviewer on Sonnet, HEAD `5ed100d`): findings 1 and 3 are closed, and nothing regressed.
+  - Gates: 824 passed (97.40% coverage), 41 postgres tests, schema check clean, benchmark 0.063 s, OpenAPI snapshot unchanged.
+  - CI: PR #10 run 46184633382 on `5ed100d`, all 5 checks pass.
+  - The take-over after `retry_at` was judged a faithful reading of RF-6 and RF-9.
+- Non-blocking notes from the re-validation, not fixed:
+  - **N1:** after a backward clock jump while a retry is pending, `retry_at` keeps its old future time. A slot that becomes due before the clock reaches it waits until then, or until a restart. This is bounded and needs both conditions at once.
+  - **N2:** the take-over is stated in architecture §9 and in the code, not in the spec text.
 - First `/sdd-validate` (reviewer on Sonnet, 2026-11-28): NOT FULFILLED, on one blocking finding.
   - **Finding:** a retry whose one-off job was discarded (it fired later than the misfire grace, for example on a paused machine) or skipped (it fired while another trigger held the turn) was never re-armed. The state stayed `retry_pending`, and polls and slots did nothing, so resets stalled until a restart (RF-9).
   - **Non-blocking, fixed together:** the retry delay was counted from the start of the attempt instead of from the failure.
@@ -106,4 +113,4 @@ Commits:
 
 ## Pending
 
-1. Re-run `/sdd-validate 003c-demo-reset`.
+None. Merge PR #10 (owner).
