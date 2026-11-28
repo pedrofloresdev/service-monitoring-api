@@ -66,7 +66,7 @@ Rules for every task:
 
     All quality checks are green.
 
-- [ ] **T5. Attribution store.** Write `tests/test_demo_attribution.py` first, then `app/services/demo_attribution.py` (`count`, `record`, `remove`, `clear`; plan §4.3). RF-10, RF-11
+- [x] **T5. Attribution store.** Write `tests/test_demo_attribution.py` first, then `app/services/demo_attribution.py` (`count`, `record`, `remove`, `clear`; plan §4.3). RF-10, RF-11
   - Done when the tests show:
     - `record`, `count`, `remove` (including an unknown id) and `clear` behave as specified;
     - counts per client are correct after mixed operations;
