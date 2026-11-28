@@ -1,6 +1,6 @@
 # 003c - Demo mode: periodic reset and notice — technical plan
 
-Status: draft (awaiting approval, including §12)
+Status: approved (2026-11-28, including §12: `demo_state` table via one additive migration; constitution "Approved exceptions" list; AGENTS.md `GET /` note)
 Spec: `specs/003c-demo-reset/spec.md` (approved 2026-11-24; no open questions)
 Base: branch `feature/003c-demo-reset`, from `master` at `f061373` (003a and 003d merged)
 
