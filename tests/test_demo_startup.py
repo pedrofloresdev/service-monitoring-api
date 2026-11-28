@@ -3,6 +3,7 @@
 import threading
 import time
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -14,11 +15,13 @@ from sqlalchemy.pool import StaticPool
 
 from app.core import config as config_module
 from app.core import demo_settings, runtime
-from app.core.demo_settings import DemoConfig, DemoConfigError
+from app.core.demo_settings import DemoConfig, DemoConfigError, ResetConfig
 from app.db.base import Base
 from app.db.models.metrics import Metric
 from app.db.models.services import Service
-from app.services import demo_seeding
+from app.services import demo_gate, demo_reset, demo_seeding
+from app.services.demo_gate import WriteGate
+from app.services.demo_reset import Outcome, ResetCoordinator
 from app.services.demo_rules import SeedDefinition
 from app.workers import scheduler as scheduler_module
 from tests.conftest import FakeResolver
@@ -204,28 +207,91 @@ class TestFirstChecks:
 # ---------------------------------------------------------------------------
 
 
+NOW = datetime(2026, 11, 28, 15, 0, 0, 500000, tzinfo=UTC)
+RESET_CONFIG = ResetConfig(24, 0, 60, 10, 30, 5, 10)
+STARTUP_RESET_OK = Outcome(ran=True, ok=True, first_check_ids=[9, 11])
+
+
+class FakeCoordinator:
+    """Records how the lifespan uses the coordinator (spec 003c RF-2)."""
+
+    def __init__(self, steps: list[str], outcome: Outcome, **kwargs: Any) -> None:
+        self.steps = steps
+        self.outcome = outcome
+        self.kwargs = kwargs
+        steps.append("coordinator")
+
+    def check_due(self, trigger: str, reconcile: bool = True) -> Outcome:
+        self.steps.append(f"check_due {trigger} reconcile={reconcile}")
+        return self.outcome
+
+    def notice(self, now: datetime) -> dict[str, str]:
+        return {"demo_notice": "x", "next_reset_at": "y"}
+
+
 class TestLifespan:
-    def _run(self, monkeypatch: pytest.MonkeyPatch, seed_result: Callable[..., list[int]]) -> Any:
+    def _run(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        seed_result: Callable[..., list[int]],
+        outcome: Outcome = STARTUP_RESET_OK,
+    ) -> tuple[list[str], dict[str, Any]]:
         from app import main
 
+        steps: list[str] = []
         started: dict[str, Any] = {}
+
+        def seed(config: DemoConfig) -> list[int]:
+            steps.append("seed")
+            return seed_result(config)
+
+        def start_scheduler(**kw: Any) -> None:
+            steps.append("start_scheduler")
+            started.update(kw)
+
         monkeypatch.setattr(runtime, "_started_by_serve", True)  # spec 003d RF-2
         monkeypatch.setattr(config_module.settings, "DEMO_MODE", "true")
         monkeypatch.setattr(main, "load_demo_config", lambda: _config(_seed("https://a.example/")))
-        monkeypatch.setattr(main, "validate_seed_urls", lambda config: None)
-        monkeypatch.setattr(main, "seed_at_startup", seed_result)
-        monkeypatch.setattr(main, "start_scheduler", lambda **kw: started.update(kw))
-        monkeypatch.setattr(main, "stop_scheduler", lambda: None)
+        monkeypatch.setattr(main, "load_reset_config", lambda: RESET_CONFIG)
+        monkeypatch.setattr(main, "load_last_completed_slot", lambda factory: None)
+        monkeypatch.setattr(main, "validate_seed_urls", lambda config: steps.append("validate"))
+        monkeypatch.setattr(main, "seed_at_startup", seed)
+        monkeypatch.setattr(
+            main, "ResetCoordinator", lambda **kw: FakeCoordinator(steps, outcome, **kw)
+        )
+        monkeypatch.setattr(main, "start_scheduler", start_scheduler)
+        monkeypatch.setattr(main, "start_demo_jobs", lambda c: steps.append("start_demo_jobs"))
+        monkeypatch.setattr(main, "stop_demo_jobs", lambda: steps.append("stop_demo_jobs"))
+        monkeypatch.setattr(main, "stop_scheduler", lambda: steps.append("stop_scheduler"))
+        monkeypatch.setattr(runtime, "wrap_stop_signals", lambda: steps.append("wrap_signals"))
         monkeypatch.setattr(demo_settings, "demo_config", None)
+        monkeypatch.setattr(demo_reset, "coordinator", None)
+        monkeypatch.setattr(demo_gate, "gate", None)
         with TestClient(main.app):
             assert demo_settings.demo_config is not None
-        return started
+            assert demo_reset.coordinator is not None and demo_gate.gate is not None
+        assert demo_reset.coordinator is None and demo_gate.gate is None  # cleared at shutdown
+        return steps, started
 
-    def test_demo_startup_seeds_then_starts_scheduler_with_first_checks(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        started = self._run(monkeypatch, lambda config: [7, 9])
-        assert started == {"first_check_ids": [7, 9]}
+    def test_startup_order(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        steps, started = self._run(monkeypatch, lambda config: [7, 9])
+        assert steps == [
+            "validate",
+            "seed",
+            "coordinator",
+            "check_due startup reconcile=False",
+            "start_scheduler",
+            "start_demo_jobs",
+            "wrap_signals",
+            "stop_demo_jobs",
+            "stop_scheduler",
+        ]
+        # Seeded ids (003a RF-8) plus the seeds the startup reset created or adopted.
+        assert started == {"first_check_ids": [7, 9, 11]}
+
+    def test_a_failed_startup_reset_still_starts(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        steps, started = self._run(monkeypatch, lambda config: [7], Outcome(ran=True, ok=False))
+        assert "start_demo_jobs" in steps and started == {"first_check_ids": [7]}
 
     def test_seeding_failure_refuses_startup(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def fail(config: DemoConfig) -> list[int]:
@@ -233,6 +299,107 @@ class TestLifespan:
 
         with pytest.raises(RuntimeError, match="seeding failed"):
             self._run(monkeypatch, fail)
+
+    def test_demo_mode_off_starts_no_demo_machinery(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app import main
+
+        steps: list[str] = []
+        monkeypatch.setattr(config_module.settings, "DEMO_MODE", "false")
+        monkeypatch.setattr(main, "start_scheduler", lambda **kw: steps.append("start_scheduler"))
+        monkeypatch.setattr(main, "start_demo_jobs", lambda c: steps.append("start_demo_jobs"))
+        monkeypatch.setattr(main, "stop_demo_jobs", lambda: steps.append("stop_demo_jobs"))
+        monkeypatch.setattr(main, "stop_scheduler", lambda: steps.append("stop_scheduler"))
+        with TestClient(main.app) as client:
+            assert demo_reset.coordinator is None and demo_gate.gate is None
+            assert set(client.get("/").json()) == {"name", "version", "docs"}
+        assert steps == ["start_scheduler", "stop_demo_jobs", "stop_scheduler"]
+
+
+def test_seeding_before_the_catch_up_reset_keeps_an_adopted_visitor_history(
+    session_factory: sessionmaker[Session],
+) -> None:
+    """RF-2: a visitor service on a seed URL is adopted at seeding, so the reset keeps it."""
+    with session_factory() as db:
+        visitor = Service(name="v", url="https://a.example/", origin="visitor")
+        db.add(visitor)
+        db.flush()
+        db.add(Metric(service_id=visitor.id, status="UP", status_code=200, response_time_ms=1.0))
+        db.commit()
+        visitor_id = visitor.id
+    config = _config(_seed("https://a.example/"))
+    demo_seeding.seed_at_startup(config, session_factory)
+    coordinator = ResetCoordinator(
+        demo=config,
+        config=RESET_CONFIG,
+        session_factory=session_factory,
+        gate=WriteGate(5, 10),
+        lock_check=lambda: True,
+        reconcile=lambda ids: None,
+    )
+    assert coordinator.check_due("startup", reconcile=False).ok
+    with session_factory() as db:
+        assert db.query(Metric).filter(Metric.service_id == visitor_id).count() == 1
+        kept = db.get(Service, visitor_id)
+        assert kept is not None and kept.origin == "seeded"
+
+
+class TestRootNotice:
+    """Spec 003c RF-12: `GET /` reads the notice from memory, never from the database."""
+
+    def _coordinator(self, last: datetime | None) -> ResetCoordinator:
+        def no_database() -> Any:
+            raise AssertionError("GET / must not query the database")
+
+        return ResetCoordinator(
+            demo=_config(_seed("https://a.example/")),
+            config=RESET_CONFIG,
+            session_factory=no_database,  # type: ignore[arg-type]
+            gate=WriteGate(5, 10),
+            clock=lambda: NOW,
+            last_slot=last,
+        )
+
+    def _root(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        coordinator: ResetCoordinator | None,
+        demo: str = "true",
+    ) -> dict[str, Any]:
+        from app import main
+
+        monkeypatch.setattr(config_module.settings, "DEMO_MODE", demo)
+        monkeypatch.setattr(demo_reset, "coordinator", coordinator)
+        monkeypatch.setattr(main, "utc_now", lambda: NOW)
+        return main.root()
+
+    def test_idle(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        body = self._root(monkeypatch, self._coordinator(datetime(2026, 11, 28, tzinfo=UTC)))
+        assert body == {
+            "name": "Service Monitoring API",
+            "version": "1.0.0",
+            "docs": "/docs",
+            "demo_notice": "Demo data resets every 24 hours.",
+            "next_reset_at": "2026-11-29T00:00:00Z",
+        }
+
+    def test_due(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        body = self._root(monkeypatch, self._coordinator(None))
+        assert body["next_reset_at"] == "2026-11-28T15:00:01Z"  # now, rounded up
+
+    def test_running(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        coordinator = self._coordinator(datetime(2026, 11, 28, tzinfo=UTC))
+        coordinator.state = "running"
+        assert self._root(monkeypatch, coordinator)["next_reset_at"] == "2026-11-28T15:00:01Z"
+
+    def test_retry_pending(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        coordinator = self._coordinator(None)
+        coordinator.state = "retry_pending"
+        coordinator.retry_at = datetime(2026, 11, 28, 15, 10, tzinfo=UTC)
+        assert self._root(monkeypatch, coordinator)["next_reset_at"] == "2026-11-28T15:10:00Z"
+
+    def test_absent_with_demo_mode_off(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        body = self._root(monkeypatch, None, demo="false")
+        assert body == {"name": "Service Monitoring API", "version": "1.0.0", "docs": "/docs"}
 
 
 # ---------------------------------------------------------------------------

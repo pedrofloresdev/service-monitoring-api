@@ -96,7 +96,7 @@ Rules for every task:
 
     All quality checks are green.
 
-- [ ] **T8. Demo jobs, startup wiring and the notice.**
+- [x] **T8. Demo jobs, startup wiring and the notice.**
   - Add `app/workers/demo_jobs.py` (plan §7.6).
   - Wire the lifespan in the RF-2 order (plan §7.1), with shutdown stopping the demo jobs.
   - Add the `GET /` notice fields (plan §8).
