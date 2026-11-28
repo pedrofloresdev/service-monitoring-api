@@ -55,7 +55,7 @@ Rules for every task:
 
     All quality checks are green.
 
-- [ ] **T5. Schedule reconciliation.** Add `schedule_lock` and `reconcile_schedules(first_check_ids)` to `app/workers/scheduler.py` (plan §7.4). Tests first in `tests/test_schedule_reconcile.py`, with a real `BackgroundScheduler`. RF-5, RNF-6
+- [x] **T5. Schedule reconciliation.** Add `schedule_lock` and `reconcile_schedules(first_check_ids)` to `app/workers/scheduler.py` (plan §7.4). Tests first in `tests/test_schedule_reconcile.py`, with a real `BackgroundScheduler`. RF-5, RNF-6
   - Done when the tests show:
     - a missing job is added;
     - a wrong interval is replaced;
