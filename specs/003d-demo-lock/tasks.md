@@ -126,7 +126,7 @@ Rules for every task:
 
 ## Amendment 1 (2026-11-29): tasks T11 to T13
 
-- [ ] **T11. Waiting responder, tests first.** RF-5a
+- [x] **T11. Waiting responder, tests first.** RF-5a
   - `tests/test_waiting_responder.py` (red), then `app/services/waiting_responder.py` (plan §14.2).
   - Done when every case in plan §14.5 for the responder passes, and ruff, format, mypy and pytest are green with coverage at or above the floor.
 
