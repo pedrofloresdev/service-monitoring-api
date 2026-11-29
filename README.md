@@ -8,7 +8,7 @@ A backend system that monitors publicly reachable HTTP services, tracks uptime, 
 
 **Service Monitoring API** simulates a real-world observability platform. Register any publicly reachable HTTP endpoint and the system will continuously probe it on its own schedule, record response times, detect failures intelligently, and expose aggregated health data through a clean REST API.
 
-> **Note:** there is no authentication yet (planned in the spec roadmap). Anyone who can reach the API can create, change and delete services, so don't expose it publicly as is.
+> **Note:** there is no authentication yet (planned in the spec roadmap). Anyone who can reach the API can create, change and delete services, so don't expose it publicly as is. Expose it only with demo mode on (protected seeds, caps, rate limits and a daily reset), as the [live demo](#live-demo) does.
 
 ---
 
@@ -273,16 +273,14 @@ With `docker compose`, the API container's `DATABASE_URL` is set in `docker-comp
 
 ## Live demo
 
-> The live demo link is published here once its go-live checks pass (spec 004).
-
-Try the API without installing anything: **live URL: coming soon** (interactive docs at `/docs`).
+Try the API without installing anything: **https://service-monitoring-api-demo.onrender.com** (interactive docs: [/docs](https://service-monitoring-api-demo.onrender.com/docs)).
 
 What to expect as a visitor:
 - **Example services** are seeded and protected (`403` on change or delete). Their history comes only from real checks.
 - **Your own services:** at most 20 visitor services in total, 3 per host and 3 per client, each checked at most every 300 s.
 - **Rate limits** per client: 60 requests per minute, 10 writes per minute (`429` with `Retry-After`).
 - **Daily reset at 00:00 UTC:** visitor services and their checks are removed, and the example services are re-applied. Please don't enter personal data.
-- **Free tiers:** the demo sleeps after 15 minutes without visitors. The first request after that may fail or take up to about **N s** (measured at go-live); retry after that. It may also be temporarily unavailable.
+- **Free tiers:** the demo sleeps after 15 minutes without visitors. The first request after that takes up to about **20 s** (measured 12 to 18 s at go-live); if it fails, retry after that. It may also be temporarily unavailable.
 - **Gaps:** status and uptime figures cover only the time the demo was awake. A reset missed while asleep runs when it wakes.
 - **Privacy:** the hosting platform's infrastructure may log client addresses. The application itself never stores or logs them, and the database sees only the host, not you.
 

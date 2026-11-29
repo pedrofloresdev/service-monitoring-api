@@ -85,6 +85,16 @@ If the new version can't start, Render keeps the old one and cancels the deploy 
 
 Auto-sync is off, so a merged change doesn't reach Render by itself. After the merge has passed CI, open Render → Blueprints → the demo Blueprint → **Manual sync**. The sync redeploys start-first, like any deploy. Then run the check (section 6).
 
+The sync always also proposes changing the image from the live `:<sha>` to `:latest`, because workflow deploys pin the exact commit. That is safe only when `:latest` is the live image, which is true after a successful "Deploy demo" run (the `build` job pushes `:latest`). It is **not** true after a run that failed after `build`: `:latest` then points to the failed image. If in doubt, compare digests:
+
+```bash
+R=pedrofloresdev/service-monitoring-api
+TOKEN=$(curl -s "https://ghcr.io/token?scope=repository:$R:pull" | python3 -c "import json,sys;print(json.load(sys.stdin)['token'])")
+for tag in latest <live-sha>; do curl -sI -H "Authorization: Bearer $TOKEN" \
+  -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
+  "https://ghcr.io/v2/$R/manifests/$tag" | grep -i docker-content-digest; done
+```
+
 ## 6. Check after a deploy (spec 004 RNF-5)
 
 ```bash
