@@ -15,6 +15,14 @@ Goal: one project start command that runs the API in every mode. While demo mode
 
 This spec depends on 003a. 003c and 003b depend on it. Implementation order: 003a, then 003d, then 003c, then 003b. All four are needed before a public deployment.
 
+## Amendment 1 (2026-11-29, from spec 004 T1 and T2)
+
+Two facts measured on the real hosts for the public demo (spec 004) change this spec:
+1. **Start-first deploys.** Render's free web services start the new instance and stop the old one only once the new one passes its health check. There is no stop-first option, and a deploy on a suspended service resumes the old version first. Under the original RF-4, the new process waits for the lock without answering anything, so it never passes the health check. The old process is therefore never stopped, and every deploy fails after the lock wait. The new **RF-5a** makes the waiting process answer `/health` while it waits, so the platform can switch over and stop the old one, which releases the lock as it stops.
+2. **A vanished client keeps the lock behind a connection proxy.** On Neon, the client reaches the database through Neon's proxy. RF-6's dead-connection probes then reach the proxy, which stays alive, not the client. Measured: a lock holder whose network disappeared without closing its connection kept the lock for more than 21 minutes. With the session setting `idle_session_timeout` at 30 s, the database ended the silent session and the lock was free again 26 s later. The new **RF-6a** sets it on the lock connection.
+
+Both are small changes to the start command and the lock connection. No API, schema or setting changes.
+
 ## Users
 - **Owner/operator:** deploys new versions without two processes ever running demo mode at once, stops the container cleanly, and gets a clear error when the setup can't guarantee a single process.
 
@@ -61,10 +69,10 @@ Read once at startup, validated only while demo mode is on (003a RF-2). Integers
   1. check `WEB_CONCURRENCY` (RF-3);
   2. validate all demo settings (003a, 003b, 003c and this spec), reporting every invalid one at once;
   3. refuse with `Demo mode requires PostgreSQL` if the database is not PostgreSQL;
-  4. take the demo lock (RF-5);
+  4. start the waiting responder (RF-5a), then take the demo lock (RF-5);
   5. start the heartbeat (RF-7);
   6. run the migrations (child process);
-  7. remove the start command's own stop-signal handling, so the server handles stop signals from now on, then start the server.
+  7. remove the start command's own stop-signal handling, so the server handles stop signals from now on, stop the waiting responder, then start the server.
 
   A failure at any step ends the process with a non-zero status and a clear error. A stop signal during step 6 ends the migration child and the process within about one second, with exit status 0; PostgreSQL rolls back a revision that hadn't finished. A stop signal after step 7 is handled by the server, which acts on it only once application startup has finished (at most the startup bound of 003c RF-3). Docker's stop grace period may then kill the process, which releases the lock like a crash (RF-6).
 
@@ -74,9 +82,19 @@ Read once at startup, validated only while demo mode is on (003a RF-2). Integers
   - IF the database rejects the connection for a permanent reason (wrong credentials, missing database, unsupported server), THEN THE SYSTEM SHALL refuse at once with `Demo mode could not connect to the database: <reason>`, without retrying and without the password in the message.
   - IF it gets a stop signal (SIGTERM or SIGINT) while waiting, THEN THE SYSTEM SHALL exit with status 0 within about one second, without taking the lock or running migrations.
   - IF the timeout ends first, THEN THE SYSTEM SHALL refuse with `Demo mode requires a single process: another process holds the demo lock`, or `Demo mode could not reach the database to take the demo lock` when the database was never reached.
+- RF-5a: WHILE demo mode is on, from step 4 of RF-4 until just before the server starts in step 7, THE SYSTEM SHALL run a **waiting responder** on the server's host and port, so that a platform that starts the new instance before stopping the old one sees it as healthy and stops the old one:
+  - `GET /health` and `HEAD /health` answer 200 with `{"status": "starting"}`;
+  - every other request answers 503 with `Retry-After: 5` and `{"detail": "Demo is starting. Retry in a few seconds."}`;
+  - it reads no request body, keeps no state about clients, and logs nothing about them (003b RF-12);
+  - it never delays taking the lock, the heartbeat or a stop signal. A stop signal ends it together with the process (RF-5);
+  - it stops listening before the server binds the same port. The gap without a listener is the time to start the server, well under one second;
+  - IF the port can't be bound (for example, it is already in use), THEN THE SYSTEM SHALL refuse with `Demo mode could not listen on port <port>: <reason>`.
+
+  While demo mode is off, there is no waiting responder (RF-8).
 - RF-6: THE SYSTEM SHALL hold the lock only through the lock connection, so the database releases it when that connection ends:
   - **Clean stop or crash:** released as soon as the connection closes.
   - **Lost network:** for the lock connection's session, the database is told to probe the client: first probe after a third of the dead-connection detection time K, then a probe every ninth of K (at least 1 s), with 3 probes. So the database notices a dead client and releases the lock in under K. Over a local Unix socket a network loss can't happen, and a process death closes the socket.
+- RF-6a: THE SYSTEM SHALL also ask the database to end the lock connection's session once it has been idle for **three heartbeat intervals** (`idle_session_timeout`, 30 s with the defaults). The heartbeat runs a query every interval, so a live holder is never idle that long. A holder that vanished without closing its connection, including behind a connection proxy where RF-6's probes only reach the proxy, loses its session and the lock within three heartbeat intervals of its last heartbeat. This needs PostgreSQL 14 or later. An older server rejects the setting, which counts as a permanent connection error (RF-5).
 - RF-7: WHILE demo mode is on, from the moment the lock is held, THE SYSTEM SHALL run a heartbeat every heartbeat interval. Each heartbeat queries the database's lock table to confirm that this connection still holds the demo lock's key. A watchdog abandons the heartbeat once the heartbeat timeout has passed, whether or not the database call has returned. IF one heartbeat fails (an error, the watchdog timeout, or the lock no longer held), THEN THE SYSTEM SHALL at once:
   - stop the demo jobs;
   - log the reason;
@@ -96,7 +114,8 @@ Read once at startup, validated only while demo mode is on (003a RF-2). Integers
   - the settings;
   - PostgreSQL directly, not through a transaction-pooling proxy;
   - `WEB_CONCURRENCY` must be 1, and some platforms set it;
-  - the deploy consequence: the new process waits up to the lock wait timeout for the old one to stop, and platforms that wait for the new process to be healthy before stopping the old one need a stop-first strategy;
+  - the deploy consequence: the new process waits up to the lock wait timeout for the old one to stop. While it waits, it answers `/health` (RF-5a), so platforms that wait for the new process to be healthy before stopping the old one work too, provided they stop the old one within the lock wait timeout. Requests reaching the new process during that time get 503;
+  - PostgreSQL 14 or later in demo mode (RF-6a);
   - the worst-case startup time;
   - that after the lock is lost, the old process may keep running for up to the heartbeat interval plus the heartbeat timeout plus 2 seconds. That's a known, bounded limit on "exactly one process" (Decisions).
 
@@ -116,7 +135,10 @@ Read once at startup, validated only while demo mode is on (003a RF-2). Integers
   - a stop signal during the migrations;
   - the hard exit with status 1;
   - the watchdog ending a heartbeat that hangs;
-  - application logging still at INFO after the migrations.
+  - application logging still at INFO after the migrations;
+  - `idle_session_timeout` applied to the lock connection's session, and a holder whose connection goes silent losing the lock within three heartbeat intervals (RF-6a).
+
+  The waiting responder (RF-5a) is tested in the default suite: `/health` 200, other paths 503 with `Retry-After`, a port in use refused, the responder stopped before the server starts, and no delay to a stop signal.
 
   The default SQLite suite tests RF-2 to RF-4 and the start command with a stand-in for the lock.
 - RNF-5: The container changes (RF-9) and the change of start command need owner approval in the plan (AGENTS.md: Docker config is ask-first). The owner approved the direction on 2026-11-24.
@@ -124,7 +146,9 @@ Read once at startup, validated only while demo mode is on (003a RF-2). Integers
 - RNF-7: The spec 000 to 003a quality gates stay green.
 
 ## Edge cases
-- An overlapping deploy: the new process waits up to the lock wait timeout. If the platform stops the old one within that time, the new one takes over; if not, the new one refuses. Migrations run only once the new process holds the lock, so a waiting or refused process never migrates.
+- An overlapping deploy: the new process waits up to the lock wait timeout, answering `/health` meanwhile (RF-5a). If the platform stops the old one within that time, the new one takes over; if not, the new one refuses. Migrations run only once the new process holds the lock, so a waiting or refused process never migrates. On a start-first platform, visitors whose requests reach the new process before it holds the lock get 503 with `Retry-After` for that time.
+- A misconfigured second instance against the same database looks healthy to its platform while it waits (RF-5a), then refuses after the lock wait timeout. Accepted: the refusal is logged, and the instance never serves the API.
+- A lock holder vanishes without closing its connection, behind a connection proxy: the lock is free again within three heartbeat intervals (RF-6a), not after the proxy's own timeouts.
 - `docker stop` while a process waits for the lock: it exits within one second (RF-5).
 - The database is down at startup: the start command keeps trying until the lock wait timeout, then refuses with the "could not reach" error. The platform restarts it per its own policy.
 - A single heartbeat fails because of a brief network blip: the process exits and restarts, taking the lock again. Accepted (simple and safe). The cost is a restart: seeding, and a reset only if one is due.
@@ -138,11 +162,14 @@ Read once at startup, validated only while demo mode is on (003a RF-2). Integers
 - Several processes or instances in demo mode, or electing a leader.
 - Databases other than PostgreSQL in demo mode.
 - Platform restart policies and backoff.
+- Rate limiting or other protection in the waiting responder: it does no work per request beyond a fixed answer, and it runs only while a process starts.
 
 ## Completion criteria
 - The container starts through the project start command as its main process, with demo mode on and off. With demo mode off, migrations and the server behave as before.
 - A second process with demo mode on against the same database waits, then refuses. It starts once the first stops. A killed first process doesn't block it, and a stop signal during the wait ends it within a second.
 - Migrations run only after the lock is taken.
+- While a process waits for the lock, `/health` answers 200 and other requests 503 with `Retry-After`, and the server takes over the port once the lock is held (RF-5a).
+- A lock holder whose connection goes silent loses the lock within three heartbeat intervals on PostgreSQL (RF-6a).
 - Ending the holder's lock connection makes it exit within the heartbeat bound, and a restart retakes the lock.
 - `WEB_CONCURRENCY` above 1, a non-PostgreSQL database, and a start through another command each refuse with the documented message.
 - The docs are updated per RF-10. The quality gates are green in CI.

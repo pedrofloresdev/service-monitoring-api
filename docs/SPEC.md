@@ -24,6 +24,7 @@ A small, reliable uptime monitor exposed as a REST API: register endpoints, chec
 - Project start command and single process (spec 003d): `python -m app.serve` runs the migrations and the server in every mode (the container runs it directly). With demo mode on it checks `WEB_CONCURRENCY`, validates every demo setting, requires PostgreSQL and takes a PostgreSQL advisory lock before migrating, so exactly one process per database runs demo mode; a heartbeat ends the process if the lock is lost. Details in `docs/architecture.md` §8.
 - Periodic demo reset (spec 003c): while demo mode is on, visitor services and their checks are removed at fixed UTC slots (daily at 00:00 by default), with catch-up after downtime, retry after a failure and a bound of under twice the maximum duration; writes during a reset wait briefly or get 503; `GET /` shows `demo_notice` and `next_reset_at`. A check for a deleted service is stored nowhere and logged as a warning (demo mode on or off). Details in `docs/architecture.md` §9.
 - Rate limiting and client identification (spec 003b): while demo mode is on, each client has a sliding-window general limit and a smaller write limit (429 with `Retry-After`; `/health` never limited), clients are identified by connection address or, behind N trusted proxies, by `X-Forwarded-For`, and each client may hold a limited number of visitor services (409). State is in memory, in the single demo process; addresses are never stored or logged. With specs 003a, 003d and 003c, the API is deployable as a public demo. Details in `docs/architecture.md` §10.
+- Public demo deployment (spec 004): Render free web service (image built by `deploy.yml` after CI, start-first handover through 003d's waiting responder) with a Neon PostgreSQL 15 database (direct endpoint, verified TLS), trusted proxy hops 3, README "Live demo" section. Details in `docs/architecture.md` §11 and `docs/deployment.md`.
 
 ## Out of scope
 - Authentication/multi-tenant accounts, alerting/notifications, UI dashboard, non-HTTP checks (TCP, DNS), distributed workers.
@@ -37,7 +38,8 @@ A small, reliable uptime monitor exposed as a REST API: register endpoints, chec
 - `003c-demo-reset` - demo mode: periodic UTC-slot reset of visitor data with catch-up and retry, write gate, `GET /` reset notice.
 - `003d-demo-lock` - demo mode: project start command (lock before server, migrations after lock) and single-process lock on PostgreSQL.
 - Implementation order for 003: 003a -> 003d -> 003c -> 003b. All four are needed before a public demo deployment.
-- `004-metrics-retention` - configurable retention/cleanup of old metrics.
-- `005-alerting` - notify (webhook) on UP->DOWN and DOWN->UP transitions.
-- `006-postgres-test-parity` - run the test suite against PostgreSQL in CI.
-- `007-api-auth` - API key protection for write endpoints.
+- `004-demo-deploy` - public demo deployment on free tiers (Neon PostgreSQL, trusted proxy hops = 1), automatic deploys after CI, README live-demo section.
+- `005-metrics-retention` - configurable retention/cleanup of old metrics.
+- `006-alerting` - notify (webhook) on UP->DOWN and DOWN->UP transitions.
+- `007-postgres-test-parity` - run the test suite against PostgreSQL in CI.
+- `008-api-auth` - API key protection for write endpoints.

@@ -1,0 +1,174 @@
+name: Deploy demo
+
+# Spec 004: deploys the public demo to Render.
+# - Automatically, after CI passes on a push to master, only for the current master head
+#   (RF-13, RF-14). Pull requests, forks and other branches never deploy.
+# - Manually (workflow_dispatch), by the repository owner, for a passing master commit:
+#   a redeploy, the first deploy, or a rollback (RF-14, RF-16).
+# Render runs each deploy start-first; the new instance waits for the demo lock while its
+# waiting responder answers /health (spec 003d RF-5a).
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Full SHA of a passing master commit
+        required: true
+        type: string
+      mode:
+        description: deploy, or rollback (refused if the current master head adds a migration)
+        required: true
+        type: choice
+        options: [deploy, rollback]
+        default: deploy
+
+permissions: {}
+
+concurrency:
+  # One deploy at a time; a newer waiting run replaces an older waiting one.
+  group: deploy-demo
+  cancel-in-progress: false
+
+env:
+  IMAGE_REPO: ghcr.io/${{ github.repository_owner }}/service-monitoring-api
+
+jobs:
+  gate:
+    name: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      deploy: ${{ steps.decide.outputs.deploy }}
+      sha: ${{ steps.decide.outputs.sha }}
+    steps:
+      # Always master's own code: never the code of the run that triggered this workflow.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: master
+          fetch-depth: 0
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Decide
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          ACTOR: ${{ github.actor }}
+          TRIGGER: ${{ github.event_name }}
+          RUN_EVENT: ${{ github.event.workflow_run.event }}
+          RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          RUN_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          INPUT_SHA: ${{ inputs.sha }}
+          INPUT_MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+          master_head=$(gh api "repos/$REPO/commits/master" --jq .sha)
+          if [ "$TRIGGER" = "workflow_run" ]; then
+            echo "sha=$RUN_SHA" >> "$GITHUB_OUTPUT"
+            python -m tools.render_deploy gate-auto --event "$RUN_EVENT" \
+              --conclusion "$RUN_CONCLUSION" --head-branch "$RUN_BRANCH" \
+              --head-repository "$RUN_REPO" --head-sha "$RUN_SHA" \
+              --repository "$REPO" --master-head "$master_head"
+            exit 0
+          fi
+          echo "sha=$INPUT_SHA" >> "$GITHUB_OUTPUT"
+          gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$INPUT_SHA&per_page=100" \
+            > "$RUNNER_TEMP/runs.json"
+          python -m tools.render_deploy gate-manual --sha "$INPUT_SHA" --actor "$ACTOR" \
+            --owner "$OWNER" --runs-file "$RUNNER_TEMP/runs.json"
+          if [ "$INPUT_MODE" = "rollback" ] && grep -q '^deploy=true' "$GITHUB_OUTPUT"; then
+            git ls-tree --name-only "$master_head" migrations/versions/ > "$RUNNER_TEMP/failing"
+            git ls-tree --name-only "$INPUT_SHA" migrations/versions/ > "$RUNNER_TEMP/target"
+            if ! python -m tools.render_deploy rollback-check \
+                --failing-file "$RUNNER_TEMP/failing" --target-file "$RUNNER_TEMP/target"; then
+              echo "deploy=false" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+  build:
+    name: build
+    needs: gate
+    if: needs.gate.outputs.deploy == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+
+      - name: Build and push the image
+        env:
+          SHA: ${{ needs.gate.outputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+          docker build -t "$IMAGE_REPO:$SHA" -t "$IMAGE_REPO:latest" .
+          docker push "$IMAGE_REPO:$SHA"
+          docker push "$IMAGE_REPO:latest"
+
+  release:
+    name: release
+    needs: [gate, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: demo
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: master
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Still the master head (automatic deploys only)
+        if: github.event_name == 'workflow_run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ needs.gate.outputs.sha }}
+        run: |
+          set -euo pipefail
+          head=$(gh api "repos/$REPO/commits/master" --jq .sha)
+          if [ "$head" != "$SHA" ]; then
+            echo "superseded by $head; not deploying $SHA"
+            exit 1
+          fi
+
+      - name: Deploy to Render
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          RENDER_SERVICE_ID: ${{ vars.RENDER_SERVICE_ID }}
+          DEMO_BASE_URL: ${{ vars.DEMO_BASE_URL }}
+          SHA: ${{ needs.gate.outputs.sha }}
+        run: python -m tools.render_deploy deploy --sha "$SHA"

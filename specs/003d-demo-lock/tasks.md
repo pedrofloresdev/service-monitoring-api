@@ -124,6 +124,32 @@ Rules for every task:
     - The OpenAPI snapshot test is green.
     - CI is green on a PR (pushed with the owner's confirmation).
 
+## Amendment 1 (2026-11-29): tasks T11 to T13
+
+- [x] **T11. Waiting responder, tests first.** RF-5a
+  - `tests/test_waiting_responder.py` (red), then `app/services/waiting_responder.py` (plan §14.2).
+  - Done when every case in plan §14.5 for the responder passes, and ruff, format, mypy and pytest are green with coverage at or above the floor.
+
+- [x] **T12. Start command wiring, tests first.** RF-4, RF-5a, RF-8
+  - Add the `test_serve.py` cases from plan §14.5 (red), then the `app/serve.py` changes (plan §14.3).
+  - Done when:
+    - the order and cleanup tests pass;
+    - demo mode off creates no responder;
+    - the OpenAPI snapshot is unchanged;
+    - a manual compose run with demo mode on and a second instance holding the lock shows `/health` 200 and `/api/v1/status` 503 with `Retry-After` from the waiting instance. Once the first instance stops, the waiting one takes over and serves the API;
+    - all quality checks are green.
+
+- [x] **T13. Idle session timeout, tests first, and docs.** RF-6a, RF-10
+  - Rule and `connect_kwargs` tests, then the postgres test (red), then the change (plan §14.4).
+  - Then the RF-10 additions in `docs/architecture.md` §8 and the README.
+  - Then the manual Neon check (plan §14.5).
+  - Add a validation note to `validation.md` under "Amendment 1".
+  - Done when:
+    - unit and postgres tests pass, and the mutation check fails without the option;
+    - the Neon check frees the lock within about 30 s of the drop;
+    - the docs mention start-first platforms, the 503 during the handover, and PostgreSQL 14 or later;
+    - all quality checks are green, including `pytest -m postgres` and `schema_check`.
+
 ## Coverage check
 
 | Req | Tasks |
@@ -133,7 +159,9 @@ Rules for every task:
 | RF-3 | T2, T7 |
 | RF-4 | T3 (step 2), T7, T8 (stop during migrations) |
 | RF-5 | T1, T2, T5, T8 |
+| RF-5a | T11, T12 |
 | RF-6 | T1, T2, T5, T8 |
+| RF-6a | T13 |
 | RF-7 | T6, T8 |
 | RF-7a | T4, T6, T8 |
 | RF-8 | T4, T7 |

@@ -29,6 +29,7 @@ from app.core import runtime
 from app.core.demo_settings import DemoConfigError, LockConfig, validate_demo_settings
 from app.services.demo_lock import STOP_POLL_SECONDS, DemoLock, LockRefused
 from app.services.demo_lock_rules import parse_port, parse_web_concurrency
+from app.services.waiting_responder import ResponderError, WaitingResponder
 
 logger = logging.getLogger("app.serve")
 
@@ -54,7 +55,14 @@ class HeldLock(LostCallbacks, Protocol):
     def close(self) -> None: ...
 
 
+class Responder(Protocol):
+    def start(self, host: str, port: int) -> None: ...
+
+    def stop(self) -> None: ...
+
+
 Acquire = Callable[..., HeldLock | None]
+MakeResponder = Callable[[], Responder]
 Migrate = Callable[[str, threading.Event, HeldLock | None], int]
 RunServer = Callable[..., Any]
 Handlers = tuple[Any, Any]
@@ -172,10 +180,17 @@ def _settings_errors(exc: ValidationError) -> str:
     return "Invalid settings:\n" + "\n".join(lines)
 
 
-def _serve(options: dict[str, Any], lock: HeldLock | None, run_server: RunServer) -> int:
+def _serve(
+    options: dict[str, Any],
+    lock: HeldLock | None,
+    run_server: RunServer,
+    before_serve: Callable[[], None] | None,
+) -> int:
     signal.signal(signal.SIGTERM, signal.SIG_DFL)  # the server owns stop signals from now on
     signal.signal(signal.SIGINT, signal.default_int_handler)
     runtime.mark_started_by_serve()  # same process, just before the server (RF-2)
+    if before_serve is not None:
+        before_serve()  # spec 003d RF-5a: the waiting responder frees the port
     logger.info("Starting server (demo mode %s)", "on" if lock is not None else "off")
     try:
         run_server(APP, **options)
@@ -192,6 +207,7 @@ def _migrate_then_serve(
     options: dict[str, Any],
     migrate: Migrate,
     run_server: RunServer,
+    before_serve: Callable[[], None] | None = None,
 ) -> int:
     logger.info("Running migrations")
     status = migrate(database_url, stop, lock)
@@ -205,7 +221,7 @@ def _migrate_then_serve(
         if lock is not None:
             lock.close()
         return 1
-    return _serve(options, lock, run_server)
+    return _serve(options, lock, run_server, before_serve)
 
 
 def _demo(
@@ -214,6 +230,7 @@ def _demo(
     acquire: Acquire,
     migrate: Migrate,
     run_server: RunServer,
+    make_responder: MakeResponder,
 ) -> int:
     workers = parse_web_concurrency(os.environ.get("WEB_CONCURRENCY"))  # RF-3, first
     if workers > 1:
@@ -228,20 +245,35 @@ def _demo(
     if make_url(database_url).get_backend_name() != "postgresql":
         logger.error("Demo mode requires PostgreSQL")
         return 1
+    responder = make_responder()  # RF-5a: answers /health while we wait and migrate
     try:
-        lock = acquire(lock_config, database_url, stop=stop)
-    except LockRefused as exc:
-        logger.error("%s", exc.message)
+        responder.start(HOST, port)
+    except ResponderError as exc:
+        logger.error("%s", exc)
         return 1
-    if lock is None:
-        logger.info("Stop signal received; exiting")
-        return 0
-    runtime.set_demo_lock(lock)
-    lock.add_lost_callback(stop_demo_jobs)
-    lock.start_heartbeat()
-    return _migrate_then_serve(
-        database_url, stop, lock, demo_server_options(port), migrate, run_server
-    )
+    try:
+        try:
+            lock = acquire(lock_config, database_url, stop=stop)
+        except LockRefused as exc:
+            logger.error("%s", exc.message)
+            return 1
+        if lock is None:
+            logger.info("Stop signal received; exiting")
+            return 0
+        runtime.set_demo_lock(lock)
+        lock.add_lost_callback(stop_demo_jobs)
+        lock.start_heartbeat()
+        return _migrate_then_serve(
+            database_url,
+            stop,
+            lock,
+            demo_server_options(port),
+            migrate,
+            run_server,
+            before_serve=responder.stop,
+        )
+    finally:
+        responder.stop()  # idempotent: covers refusals, stop signals and failures
 
 
 def _acquire_lock(
@@ -261,6 +293,7 @@ def main(
     acquire: Acquire = _acquire_lock,
     migrate: Migrate = run_migrations,
     run_server: RunServer = _run_server,
+    responder: MakeResponder = WaitingResponder,
 ) -> int:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s"
@@ -286,7 +319,7 @@ def main(
                     migrate,
                     run_server,
                 )
-            return _demo(settings.DATABASE_URL, stop, acquire, migrate, run_server)
+            return _demo(settings.DATABASE_URL, stop, acquire, migrate, run_server, responder)
         except ValueError as exc:  # PORT and WEB_CONCURRENCY carry their own message
             logger.error("%s", exc)
             return 1

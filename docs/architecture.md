@@ -260,10 +260,10 @@ The container and the docs start the API with this command (`app/serve.py`), in 
 | 1 | load settings and `PORT` | load settings, check `WEB_CONCURRENCY` (unset or empty = 1; must be decimal digits ≥ 1; above 1 refuses), then `PORT` |
 | 2 | — | validate every demo setting (003a, 003d, 003c and 003b), all errors at once |
 | 3 | — | require PostgreSQL |
-| 4 | — | take the demo lock (below) |
+| 4 | — | start the waiting responder, then take the demo lock (below) |
 | 5 | — | start the heartbeat |
 | 6 | migrations (child process) | migrations (child process), only now that the lock is held |
-| 7 | server: `workers` from `WEB_CONCURRENCY` (uvicorn reads it, as before), no reload | reset the stop-signal handlers, set the start marker, server with 1 worker, no reload |
+| 7 | server: `workers` from `WEB_CONCURRENCY` (uvicorn reads it, as before), no reload | reset the stop-signal handlers, set the start marker, stop the waiting responder, server with 1 worker, no reload |
 
 Until step 7, SIGTERM and SIGINT only ask the start command to stop: during the lock wait it exits 0 within about a second without migrating; during the migrations it ends the migration child and exits 0 (PostgreSQL rolls back an unfinished revision). From step 7 the server owns stop signals and acts on them once application startup has finished.
 
@@ -279,6 +279,7 @@ Until step 7, SIGTERM and SIGINT only ask the start command to stop: during the 
 | `WEB_CONCURRENCY` above 1 (demo on) | `Demo mode requires a single process (WEB_CONCURRENCY=<n>)` | 1 |
 | Invalid demo settings | `Invalid demo settings:` plus every error | 1 |
 | Not PostgreSQL (demo on) | `Demo mode requires PostgreSQL` | 1 |
+| Port can't be bound by the waiting responder | `Demo mode could not listen on port <port>: <reason>` | 1 |
 | Wrong credentials, missing database, other permanent error | `Demo mode could not connect to the database: <reason>` (never the password), at once | 1 |
 | Lock still held when the wait ends | `Demo mode requires a single process: another process holds the demo lock` | 1 |
 | Database never reached during the wait | `Demo mode could not reach the database to take the demo lock` | 1 |
@@ -295,6 +296,19 @@ Until step 7, SIGTERM and SIGINT only ask the start command to stop: during the 
 - **Dead clients:** the lock connection asks PostgreSQL to probe it (`tcp_keepalives_idle` = K/3, `tcp_keepalives_interval` = K/9, at least 1 s, 3 probes, with K = `DEMO_LOCK_KEEPALIVE_SECONDS`), so the server releases the lock of a client lost to a network failure in under K. Over a Unix socket a network loss can't happen, and a dead process closes the socket.
 - **Heartbeat:** every `DEMO_LOCK_HEARTBEAT_SECONDS`, a query of `pg_locks` on the lock connection confirms it still holds the key. A watchdog abandons the query after `DEMO_LOCK_TIMEOUT_SECONDS`, because a call on a dead network can block regardless of statement timeouts. On the first failure (an error, the timeout, or the lock gone) the process stops the demo jobs (with at most 1 s for them), logs the reason and ends immediately with status 1, without a graceful server shutdown (requests in progress are dropped), within the heartbeat timeout plus 2 seconds of the failed heartbeat's start. A running reset (003c) is rolled back by PostgreSQL. The platform restarts the process, which takes the lock again. A brief network blip therefore costs a restart.
 - **Lock status:** `app.core.runtime.demo_lock_is_held()` runs a fresh query with the heartbeat timeout; anything but a confirmed "held" is false. 003c calls it just before committing a reset.
+
+- **Silent clients behind a proxy (amendment 1, RF-6a):** the lock connection also sets `idle_session_timeout` to three heartbeat intervals (30 s with the defaults). Behind a connection proxy such as Neon's, the TCP probes above reach the proxy, not the client. Measured on Neon: a holder whose network vanished kept the lock for more than 21 minutes. With the setting, the lock was free about 23 s after the drop. A live holder is never idle that long, because the heartbeat queries every interval. This needs PostgreSQL 14 or later; an older server rejects the setting, which is refused at once as a permanent connection error.
+
+### The waiting responder (amendment 1, RF-5a)
+
+From step 4 until just before the server starts, a tiny standard-library HTTP server (`app/services/waiting_responder.py`, daemon threads) listens on the server's host and port:
+
+| Request | Answer |
+|---|---|
+| `GET` or `HEAD /health` | 200 `{"status": "starting"}` |
+| anything else | 503, `Retry-After: 5`, `{"detail": "Demo is starting. Retry in a few seconds."}` |
+
+It reads no body, keeps no client state and logs nothing. It stops (freeing the port) just before uvicorn binds it, and on every early exit. **Why:** platforms such as Render start the new instance first and stop the old one only once the new one passes its health check. Without the responder, the new process waits for the lock without answering, so it never becomes healthy, the old one is never stopped, and every deploy fails after the lock wait. With it, the platform switches over and stops the old process, which releases the lock as it stops, and the new one takes over. Measured in compose: the waiting instance took the lock 1 s after the holder stopped.
 
 **Known limit:** after the lock is lost, the old process may keep running for up to the heartbeat interval plus the heartbeat timeout plus 2 seconds (17 s with the defaults). During that window another process can already hold the lock. "Exactly one process" is guaranteed only outside that bounded window.
 
@@ -314,7 +328,8 @@ Integers use decimal digits only. `WEB_CONCURRENCY` and `PORT` are the server's 
 
 - **PostgreSQL directly.** A transaction-pooling proxy (for example PgBouncer in transaction mode) can't hold a session lock reliably. It is unsupported and not detected.
 - **`WEB_CONCURRENCY` must be 1** in demo mode. Some platforms set it automatically; the start command refuses above 1.
-- **Deploys:** a new process waits up to `DEMO_LOCK_WAIT_SECONDS` for the old one to stop, then refuses. Platforms that wait for the new instance to be healthy before stopping the old one need a stop-first (recreate) strategy. With a restart policy, a refusal at startup becomes a restart loop slowed only by the platform's backoff.
+- **Deploys:** a new process waits up to `DEMO_LOCK_WAIT_SECONDS` for the old one to stop, then refuses. Stop-first platforms work directly. Start-first platforms (they wait for the new instance to be healthy before stopping the old one) work through the waiting responder, provided they stop the old instance within the lock wait. Requests reaching the new instance meanwhile get 503 with `Retry-After`. With a restart policy, a refusal at startup becomes a restart loop slowed only by the platform's backoff.
+- **PostgreSQL 14 or later** in demo mode (`idle_session_timeout`, RF-6a).
 - **Container:** the image runs `CMD ["python", "-m", "app.serve"]` in exec form, so the start command is PID 1 and receives `docker stop` itself. The healthcheck start period is 180 s: the worst-case startup with default settings is the lock wait (60 s) + migrations (30 s allowance) + seed validation (one resolution timeout, 2 s) + 003c's write drain (5 s) + 003c's reset bound (under 60 s), about 157 s. It is a fixed value; raise it by hand if you raise those settings.
 
 ## 9. Periodic reset (spec 003c)
@@ -465,10 +480,36 @@ For each client and limit, at most L timestamps are kept (L = that limit), so me
 
 Client addresses are never stored in the database or written to the application's logs.
 
-## 11. Known trade-offs
+## 11. Public demo deployment (spec 004)
+
+The public demo runs on free tiers: a Render web service running the project image, with a Neon PostgreSQL 15 database. The maintainer procedures are in [`deployment.md`](deployment.md).
+
+```mermaid
+flowchart LR
+    M[merge to master] --> CI[CI: lint, format, typecheck, test, migrations]
+    CI -- success, push, still the head --> G[deploy.yml gate]
+    G --> B[build and push ghcr.io image :sha]
+    B --> R[Render deploy of :sha]
+    R --> N[new instance: waiting responder answers /health]
+    N -- Render stops the old instance, lock released --> T[new instance takes the lock, migrates, serves]
+```
+
+- **Gate (`tools/deploy_rules.py`, `tools/render_deploy.py`):** an automatic deploy needs all of the following: a CI run triggered by a push to `master` in this repository, a successful conclusion, and the commit still being the `master` head. A late green re-run of an older commit never deploys. Manual runs are for the owner only, with a passing commit. A rollback is refused if the failing commit adds a migration file.
+- **Start-first handover:** Render starts the new instance before stopping the old one and has no stop-first option (measured in spec 004 T1). The new process answers `/health` while it waits for the demo lock (§8, waiting responder), so Render switches over and stops the old one. Requests reaching the new one meanwhile get 503 with `Retry-After`. A new version that can't start never takes over: Render keeps the old instance.
+- **Client identification:** Render delivers `X-Forwarded-For` as `client, Cloudflare edge, Render internal proxy`, so `DEMO_TRUSTED_PROXY_HOPS=3` (§10).
+- **Database connection:** the direct Neon endpoint (the session lock needs a real session), with `sslmode=verify-full`, `sslrootcert=/etc/ssl/certs/ca-certificates.crt` and `channel_binding=require` in `DATABASE_URL`. The client library bundled with `psycopg2-binary` can't find system CAs through `sslrootcert=system`. TLS ends at Neon's proxy, so the database itself reports a non-TLS session.
+- **Sleeping:** Render stops the instance after 15 minutes without requests. The next request starts it (measured 13 s for the platform, plus about 23 s of app start-up at 0.1 CPU). Checks and resets don't run while asleep, so status and uptime figures cover only the time the demo was awake, and a missed reset runs at wake (003c).
+
+## 12. Known trade-offs
 
 - **Tests run on SQLite** (in memory) with the scheduler mocked; production runs on PostgreSQL. The default suite builds tables from the models, so it cannot see differences between the migration history and the models. That gap is closed by the `migrations` CI job: `python -m tools.schema_check` compares a database built by `alembic upgrade head` with one built from the models, and `pytest -m postgres` exercises the migrations, the metrics/status endpoints and the demo caps and duplicate detection under concurrency on PostgreSQL. Other Postgres-specific behavior in the rest of the suite is still not covered (roadmap spec 006).
 - **Sync SQLAlchemy sessions** in both requests and scheduler threads: simpler than mixing async and threaded code, at the cost of one blocking DB call per operation.
 - **Status aggregation queries per service** (latest metric, recent failures, average, 24h window), which is fine for the expected number of services.
 - **Name resolution with abandoned threads**: each lookup runs `getaddrinfo` in a daemon thread with a deadline. A lookup that outlives the deadline keeps its thread until the system resolver gives up; its result is discarded. This honors every name source the OS uses (hosts file, container DNS) without a new dependency.
 - **The default test suite is offline**: an autouse guard blocks DNS and non-loopback connections, and a fake resolver answers every hostname with a public address unless a test says otherwise.
+- **Public demo on free tiers (spec 004):**
+  - it sleeps when idle, so check history has gaps and the first request after sleeping is slow;
+  - each deploy costs about one start-up of 503s during the handover;
+  - there are no backups and no monitoring;
+  - a seed removed from the list can't be retired while demo mode is on (a known gap; the stop-gap is pausing the demo);
+  - the trusted proxy hop count (3 on Render) is a measured fact about the platform. If Render changes its proxy chain, it must be re-measured (`docs/deployment.md` §10).

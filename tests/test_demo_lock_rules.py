@@ -7,6 +7,7 @@ from app.services.demo_lock_rules import (
     CONNECT_TIMEOUT_SECONDS,
     classify_connect_error,
     connect_kwargs,
+    idle_session_timeout_ms,
     keepalive_settings,
     lock_database,
     lock_key,
@@ -124,6 +125,7 @@ class TestConnectionOptions:
             "postgresql+psycopg2://user:p%40ss@db:6543/app"
             "?sslmode=require&connect_timeout=30&application_name=x&options=-c%20work_mem%3D8MB",
             keepalive_k=30,
+            heartbeat=10,
         )
         assert kwargs == {
             "host": "db",
@@ -135,11 +137,18 @@ class TestConnectionOptions:
             "connect_timeout": CONNECT_TIMEOUT_SECONDS,
             "application_name": APPLICATION_NAME,
             "options": "-c work_mem=8MB -c tcp_keepalives_idle=10"
-            " -c tcp_keepalives_interval=3 -c tcp_keepalives_count=3",
+            " -c tcp_keepalives_interval=3 -c tcp_keepalives_count=3"
+            " -c idle_session_timeout=30000",  # spec 003d RF-6a: three heartbeats, in ms
         }
 
+    @pytest.mark.parametrize(("heartbeat", "ms"), [(1, 3000), (10, 30000), (300, 900000)])
+    def test_idle_session_timeout_is_three_heartbeats(self, heartbeat: int, ms: int) -> None:
+        assert idle_session_timeout_ms(heartbeat) == ms
+
     def test_connect_kwargs_omits_missing_parts(self) -> None:
-        kwargs = connect_kwargs("postgresql:///app?host=/var/run/postgresql", keepalive_k=10)
+        kwargs = connect_kwargs(
+            "postgresql:///app?host=/var/run/postgresql", keepalive_k=10, heartbeat=10
+        )
         assert kwargs["host"] == "/var/run/postgresql" and kwargs["dbname"] == "app"
         assert "port" not in kwargs and "user" not in kwargs and "password" not in kwargs
 

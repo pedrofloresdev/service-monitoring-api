@@ -66,3 +66,13 @@ Commits:
 ## Pending
 
 None. Merge PR #9 (owner).
+
+## Amendment 1 (2026-11-29): waiting responder and idle session timeout
+
+| Item | Result | Evidence |
+|---|---|---|
+| RF-5a, the waiting responder | PASS | `tests/test_waiting_responder.py` (15 tests: `answer` for GET and HEAD `/health`, 503 with `Retry-After: 5` for every other method and path, a real responder on an ephemeral port, HEAD without a body, nothing logged including malformed requests (mutation-checked: without the `log_message` override the test fails), port freed on stop, idempotent stop, a port in use refused with the exact message). `tests/test_serve.py`: order `settings, responder:start, lock, heartbeat, migrations, responder:stop, server`; bound to `0.0.0.0` and `PORT`; stopped on a lock refusal, a stop during the wait, failed migrations, a stop during migrations and a server failure; a port in use refuses before the lock; no responder with demo mode off. |
+| RF-5a, manual compose check | PASS | Two instances on a throwaway database (`handover004`, dropped). While A held the lock, B answered `/health` `{"status": "starting"}` 200, `HEAD /health` 200, and `/api/v1/status` 503 with `Retry-After: 5` and the exact message. After `docker stop` of A, B took the lock and served the API 1 s later. |
+| RF-6a, idle session timeout | PASS | `tests/test_demo_lock_rules.py`: three heartbeats in ms, and the option is in `connect_kwargs` after the URL's own options. PostgreSQL: `test_idle_session_timeout_applied_to_lock_session` (`6s` with heartbeat 2) and `test_a_silent_holder_loses_the_lock_within_three_heartbeats` (heartbeat 1, acquired between 2.5 and 6 s), mutation-checked: without the option, the second connection doesn't get the lock in 10 s. 44 PostgreSQL tests pass. |
+| RF-6a, manual Neon check (scratch project) | PASS | The real start command on Neon, traffic to port 5432 dropped with iptables: the app logged the lost lock after 5 s, and a second connection acquired the lock 20.8 s after it started waiting, about 23 s after the drop. Before the change, the same test kept the lock for more than 21 minutes. |
+| RF-10 additions | PASS | `docs/architecture.md` §8 (steps 4 and 7, the responder section, the silent-client paragraph, the refusal message, deploys on start-first platforms, PostgreSQL 14 or later); README "One process only". |
