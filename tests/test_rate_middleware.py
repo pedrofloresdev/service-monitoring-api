@@ -297,8 +297,11 @@ class TestFailOpen:
         limiter.check = broken  # type: ignore[method-assign]
         processed: list[str] = []
         with _client(_app(processed), "203.0.113.7") as client:
+            first = client.get("/items")
             assert client.get("/items").status_code == 200
-            assert client.get("/items").status_code == 200
+        assert first.status_code == 200
+        # The client key is still passed on, so the per-client cap (RF-9) keeps applying.
+        assert first.json() == {"client": "203.0.113.7"}
         assert processed == ["GET", "GET"]
         errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
         assert (

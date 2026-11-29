@@ -80,8 +80,22 @@ Commits:
 
 **How the manual run was set up.** Requests came from short-lived containers on the compose network, each with its own address, so the WSL and Docker Desktop gateway didn't merge them into one client (spec edge case). The run used a throwaway database `check_rate`, dropped afterwards, and a scratch compose override that was not committed.
 
+## First `/sdd-validate` (2026-11-29)
+
+Verdict: NOT FULFILLED, on the quality gate only. Every RF and RNF passed. Findings:
+
+1. **Fixed (blocking).** `tests/test_demo_jobs.py::test_job_configuration` (from 003c) expected the next slot at a fixed date, 2026-11-29 00:00 UTC. APScheduler computes `next_run_time` against the real clock, so the test failed once that date passed. It now uses the real clock and expects the next midnight.
+2. **Fixed.** When the limiter check raised, the client key was not passed on, so a create skipped the per-client cap (RF-13 excludes that cap from fail-open). The key is now set before the check; `TestFailOpen` asserts it is still passed on (the assertion failed before the fix).
+3. **Accepted.** `create_service` reads `service.id` after the commit, which can refresh it with a query inside the locked step. If that query failed, the service would be saved but not attributed. The window is very small, and the spec forbids only network lookups there.
+4. **Accepted.** The lifespan loads the rate settings after seeding. Unreachable in practice: the start command validates every demo setting first, and the start marker blocks any other way to start.
+5. **Accepted.** The benchmark measures Python allocations (`tracemalloc`), not the process's memory, and times client resolution plus the check, not the whole middleware. Both results are far below their targets.
+6. **Accepted.** `str.strip()` trims all Unicode whitespace where the spec says "trim spaces". No practical effect.
+7. **Accepted.** No test for a delete racing a create; both take the same locks in `cap_guard`, so it is covered by design and indirectly by the concurrency tests.
+
+After the fixes: `ruff check .` and `ruff format --check .` clean (132 files), `mypy` no issues in 85 files, `pytest` 983 passed at 98.01%, `pytest -m postgres --no-cov` 42 passed, `python -m tools.schema_check` no differences.
+
 ## Pending
 
-1. `/sdd-validate 003b-rate-limiting`.
+1. CI green on the fix commit; re-run `/sdd-validate 003b-rate-limiting`.
 
-Done: PR #11 opened with the owner's confirmation; CI run 46203196646 green (all five checks); T9 ticked.
+Done earlier: PR #11 opened with the owner's confirmation; CI run 46203196646 green (all five checks); T9 ticked.

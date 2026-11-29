@@ -39,12 +39,15 @@ def stop_after() -> Iterator[None]:
 
 def test_job_configuration() -> None:
     coordinator = FakeCoordinator()
-    scheduler = demo_jobs.start_demo_jobs(coordinator, now=NOW)  # type: ignore[arg-type]
+    # The real clock: APScheduler computes next_run_time against it, so a fixed date goes stale.
+    now = datetime.now(UTC)
+    scheduler = demo_jobs.start_demo_jobs(coordinator, now=now)  # type: ignore[arg-type]
     assert scheduler is not scheduler_module.scheduler  # separate from the check jobs
     slot = scheduler.get_job(demo_jobs.SLOT_JOB)
     poll = scheduler.get_job(demo_jobs.POLL_JOB)
     assert slot is not None and poll is not None
-    assert slot.next_run_time == datetime(2026, 11, 29, tzinfo=UTC)  # the next slot
+    next_midnight = datetime.combine(now.date() + timedelta(days=1), datetime.min.time(), UTC)
+    assert slot.next_run_time == next_midnight  # the next slot (anchor 0, every 24 h)
     assert slot.trigger.interval == timedelta(hours=24)
     assert poll.trigger.interval == timedelta(seconds=60)
     for job in (slot, poll):

@@ -92,6 +92,8 @@ class RateLimitMiddleware:
         try:
             config = current.config
             client = client_key(resolve_address(scope, config), config.ipv6_prefix)
+            # Set before counting: if the check fails, the per-client cap (RF-9) still applies.
+            scope.setdefault("state", {})[STATE_KEY] = client
             decision = current.check(client, kind == "write", clock())
         except Exception as exc:  # fail open (RF-13); the error text may hold the address
             logger.error(
@@ -100,7 +102,6 @@ class RateLimitMiddleware:
             )
             await self.app(scope, receive, send)
             return
-        scope.setdefault("state", {})[STATE_KEY] = client
         if not decision.allowed:
             await _send_429(scope, send, decision)
             return
