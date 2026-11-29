@@ -50,7 +50,7 @@ Spec: [spec.md](spec.md). Plan: [plan.md](plan.md). One task at a time, each com
     - `classify_deploy` (plan §3.2).
   - Done when: tests cover every gate reason (not a push, not `master`, fork, CI failed, superseded, ok), a green re-run counting as passing, the rollback rule with added, removed and equal migration files, and unknown deploy statuses as pending. All quality checks are green, with coverage at or above the floor.
 
-- [ ] **T4. Render deploy CLI, tests first.** RF-13 to RF-17
+- [x] **T4. Render deploy CLI, tests first.** RF-13 to RF-17
   - `tests/test_render_deploy.py` (red, `httpx.MockTransport`), then `tools/render_deploy.py`:
     - `deploy <sha>` triggers one deploy of the commit's image (`POST /deploys` with `imageUrl`; start-first handover, plan D3), then polls, with timeouts from `DEPLOY_*` environment variables and their defaults;
     - `status` prints the live image.
