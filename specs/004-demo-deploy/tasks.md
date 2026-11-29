@@ -60,7 +60,7 @@ Spec: [spec.md](spec.md). Plan: [plan.md](plan.md). One task at a time, each com
     - the API key never appearing in output or exceptions (asserted on captured output);
     - API error responses reported without their headers.
 
-- [ ] **T5. Live check CLI, tests first.** RF-5, RF-6, RF-20, RNF-2, RNF-3, RNF-5
+- [x] **T5. Live check CLI, tests first.** RF-5, RF-6, RF-20, RNF-2, RNF-3, RNF-5
   - `tests/test_live_checks.py` (red), then `tools/live_checks.py` with:
     - `smoke`;
     - `latency`;
