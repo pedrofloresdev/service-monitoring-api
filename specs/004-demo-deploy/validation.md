@@ -32,9 +32,9 @@ T1 (Render) and T2 (Neon) results are in `plan.md` §0. They led to spec amendme
 | 3. Smoke and seeds' first checks | PASS | `live_checks smoke`: OK. The first 3 stored checks of seeds 1 to 5 are all UP. |
 | 4. Transport | PASS | HTTPS 200 with `ssl_verify_result=0` (`curl`, no `-k`). Plain HTTP: 301 to HTTPS. HC-4: the hostname resolves only to Cloudflare addresses (T1). |
 | 5. Latency (RNF-2) | PASS | `live_checks latency`: p95 155 ms over 20 requests (min 99, max 161) |
-| 6. Client identification (RF-6) | PASS | Network A: 60 accepted, then 429 with `Retry-After: 53`; with a forged `X-Forwarded-For: 198.51.100.9`, still 429. While network A was kept limited, network B (mobile data) got 200 with all 5 services. IPv6: not served by Render (no AAAA record), so IPv4 only is verified. |
-| 7. 30 minutes without a restart (RF-9) | PENDING | |
-| 8. Wake (RF-20, RF-21, RNF-3) | PENDING | |
+| 6. Client identification (RF-6) | PASS | Network A: 60 accepted, then 429 with `Retry-After: 53`; with a forged `X-Forwarded-For: 198.51.100.9`, still 429. Network A was then kept limited for 3 minutes (180 accepted, exactly 60 per minute, and 122 rejected with 429), and meanwhile network B (mobile data) got 200 with all 5 services. IPv6: not served by Render (no AAAA record), so IPv4 only is verified. |
+| 7. 30 minutes without a restart (RF-9) | PASS (traffic side); Render events PENDING | `live_checks smoke` every 2 minutes from 19:47 to 20:19 UTC: 14 of 16 OK. The 2 failures (19:47, 20:01) were 429s from the intentional rate-limit tests on the same network. They showed `smoke` misreporting a 429 as missing services, fixed in `ea95d14`. Owner screenshot of Render events, to confirm no restart: pending. |
+| 8. Wake (RF-20, RF-21, RNF-3) | PASS for normal wakes; the wake with a due reset is PENDING (next 00:00 UTC) | After 17 minutes with no requests, `live_checks wake` (first request until `/health` 200): **17.3 s** (20:36 UTC), **12.3 s** (20:55), **17.4 s** (21:13). All under the 60 s target. The demo stayed 200 for the next minute. Owner screenshot of Render logs, confirming a fresh start (`Demo lock acquired`), pending. README figure: up to about 18 s. |
 | 9. Rollback (RF-16) | PENDING | |
 | 10. Disruptive check (RF-16, RF-19) | PENDING (needs the owner's OK at the time) | |
 | 11. Credential search (RF-11) | PENDING | |
