@@ -480,10 +480,36 @@ For each client and limit, at most L timestamps are kept (L = that limit), so me
 
 Client addresses are never stored in the database or written to the application's logs.
 
-## 11. Known trade-offs
+## 11. Public demo deployment (spec 004)
+
+The public demo runs on free tiers: a Render web service running the project image, with a Neon PostgreSQL 15 database. The maintainer procedures are in [`deployment.md`](deployment.md).
+
+```mermaid
+flowchart LR
+    M[merge to master] --> CI[CI: lint, format, typecheck, test, migrations]
+    CI -- success, push, still the head --> G[deploy.yml gate]
+    G --> B[build and push ghcr.io image :sha]
+    B --> R[Render deploy of :sha]
+    R --> N[new instance: waiting responder answers /health]
+    N -- Render stops the old instance, lock released --> T[new instance takes the lock, migrates, serves]
+```
+
+- **Gate (`tools/deploy_rules.py`, `tools/render_deploy.py`):** an automatic deploy needs all of the following: a CI run triggered by a push to `master` in this repository, a successful conclusion, and the commit still being the `master` head. A late green re-run of an older commit never deploys. Manual runs are for the owner only, with a passing commit. A rollback is refused if the failing commit adds a migration file.
+- **Start-first handover:** Render starts the new instance before stopping the old one and has no stop-first option (measured in spec 004 T1). The new process answers `/health` while it waits for the demo lock (§8, waiting responder), so Render switches over and stops the old one. Requests reaching the new one meanwhile get 503 with `Retry-After`. A new version that can't start never takes over: Render keeps the old instance.
+- **Client identification:** Render delivers `X-Forwarded-For` as `client, Cloudflare edge, Render internal proxy`, so `DEMO_TRUSTED_PROXY_HOPS=3` (§10).
+- **Database connection:** the direct Neon endpoint (the session lock needs a real session), with `sslmode=verify-full`, `sslrootcert=/etc/ssl/certs/ca-certificates.crt` and `channel_binding=require` in `DATABASE_URL`. The client library bundled with `psycopg2-binary` can't find system CAs through `sslrootcert=system`. TLS ends at Neon's proxy, so the database itself reports a non-TLS session.
+- **Sleeping:** Render stops the instance after 15 minutes without requests. The next request starts it (measured 13 s for the platform, plus about 23 s of app start-up at 0.1 CPU). Checks and resets don't run while asleep, so status and uptime figures cover only the time the demo was awake, and a missed reset runs at wake (003c).
+
+## 12. Known trade-offs
 
 - **Tests run on SQLite** (in memory) with the scheduler mocked; production runs on PostgreSQL. The default suite builds tables from the models, so it cannot see differences between the migration history and the models. That gap is closed by the `migrations` CI job: `python -m tools.schema_check` compares a database built by `alembic upgrade head` with one built from the models, and `pytest -m postgres` exercises the migrations, the metrics/status endpoints and the demo caps and duplicate detection under concurrency on PostgreSQL. Other Postgres-specific behavior in the rest of the suite is still not covered (roadmap spec 006).
 - **Sync SQLAlchemy sessions** in both requests and scheduler threads: simpler than mixing async and threaded code, at the cost of one blocking DB call per operation.
 - **Status aggregation queries per service** (latest metric, recent failures, average, 24h window), which is fine for the expected number of services.
 - **Name resolution with abandoned threads**: each lookup runs `getaddrinfo` in a daemon thread with a deadline. A lookup that outlives the deadline keeps its thread until the system resolver gives up; its result is discarded. This honors every name source the OS uses (hosts file, container DNS) without a new dependency.
 - **The default test suite is offline**: an autouse guard blocks DNS and non-loopback connections, and a fake resolver answers every hostname with a public address unless a test says otherwise.
+- **Public demo on free tiers (spec 004):**
+  - it sleeps when idle, so check history has gaps and the first request after sleeping is slow;
+  - each deploy costs about one start-up of 503s during the handover;
+  - there are no backups and no monitoring;
+  - a seed removed from the list can't be retired while demo mode is on (a known gap; the stop-gap is pausing the demo);
+  - the trusted proxy hop count (3 on Render) is a measured fact about the platform. If Render changes its proxy chain, it must be re-measured (`docs/deployment.md` §10).

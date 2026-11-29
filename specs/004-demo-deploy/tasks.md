@@ -91,7 +91,7 @@ Spec: [spec.md](spec.md). Plan: [plan.md](plan.md). One task at a time, each com
     - a PR run on this branch shows the deploy gate skipped with the reason "not a push", with no build or release job and no secret read;
     - the owner's setup steps are confirmed done.
 
-- [ ] **T7. Documentation and constitution.** RF-12, RF-18, RF-22, RF-24, exception
+- [x] **T7. Documentation and constitution.** RF-12, RF-18, RF-22, RF-24, exception
   - Add `docs/deployment.md` (every RF-24 item; dashboard-only settings with values; secret names only; the manual Blueprint sync after a merge that changes `render.yaml`; manual deploy and rollback runs; the grace and lock-setting rule from RF-18; the measured proxy chain (3) and how to re-check it).
   - Add `docs/architecture.md` §12 (pipeline and the start-first handover through 003d's waiting responder, with the trade-offs moved to §13).
   - Add the README "Live demo" section without the link yet (RF-22 items, with placeholders for the URL and wake figure).

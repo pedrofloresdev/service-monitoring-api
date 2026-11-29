@@ -271,9 +271,26 @@ With `docker compose`, the API container's `DATABASE_URL` is set in `docker-comp
 
 ---
 
+## Live demo
+
+> The live demo link is published here once its go-live checks pass (spec 004).
+
+Try the API without installing anything: **live URL: coming soon** (interactive docs at `/docs`).
+
+What to expect as a visitor:
+- **Example services** are seeded and protected (`403` on change or delete). Their history comes only from real checks.
+- **Your own services:** at most 20 visitor services in total, 3 per host and 3 per client, each checked at most every 300 s.
+- **Rate limits** per client: 60 requests per minute, 10 writes per minute (`429` with `Retry-After`).
+- **Daily reset at 00:00 UTC:** visitor services and their checks are removed, and the example services are re-applied. Please don't enter personal data.
+- **Free tiers:** the demo sleeps after 15 minutes without visitors. The first request after that may fail or take up to about **N s** (measured at go-live); retry after that. It may also be temporarily unavailable.
+- **Gaps:** status and uptime figures cover only the time the demo was awake. A reset missed while asleep runs when it wakes.
+- **Privacy:** the hosting platform's infrastructure may log client addresses. The application itself never stores or logs them, and the database sees only the host, not you.
+
+To run the same demo yourself, see [Running Locally](#running-locally) and the next section.
+
 ## Running a public demo
 
-> Demo mode gives you protected example services and capped visitor writes (spec 003a) in a single enforced process (spec 003d), with visitor data removed periodically (spec 003c) and per-client rate limits (spec 003b). Before deploying publicly, set the proxy hop count for your host (see "Rate limits") and use a stop-first deploy (see "One process only").
+> Demo mode gives you protected example services and capped visitor writes (spec 003a) in a single enforced process (spec 003d), with visitor data removed periodically (spec 003c) and per-client rate limits (spec 003b). Before deploying publicly, set the proxy hop count for your host (see "Rate limits"). Start-first platforms are supported (see "One process only"). The project's own public demo setup is in [`docs/deployment.md`](docs/deployment.md).
 
 Turn it on in `.env` and list the example services:
 
