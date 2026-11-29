@@ -304,8 +304,8 @@ Full reference, including the error order and edge cases: [docs/architecture.md 
 
 Demo mode must be started with `python -m app.serve` (the container does this); any other start, auto-reload or more than one worker is refused. The start command takes a PostgreSQL lock before migrating, so only one process per database runs demo mode:
 
-- A second process waits up to `DEMO_LOCK_WAIT_SECONDS` for the first to stop, then refuses. On platforms that start the new version before stopping the old one, use a stop-first (recreate) deploy.
-- `WEB_CONCURRENCY` must be 1 or unset (some platforms set it), and the database must be PostgreSQL reached directly, not through a transaction-pooling proxy.
+- A second process waits up to `DEMO_LOCK_WAIT_SECONDS` for the first to stop, then refuses. While it waits, it answers `/health` (and 503 with `Retry-After` to everything else), so platforms that start the new version before stopping the old one can switch over. They must stop the old one within the lock wait.
+- `WEB_CONCURRENCY` must be 1 or unset (some platforms set it), and the database must be PostgreSQL 14 or later, reached directly, not through a transaction-pooling proxy. A holder that vanishes without closing its connection loses the lock within three heartbeat intervals (30 s by default), even behind a proxy such as Neon's.
 - If the lock is lost (database restart, network failure), the process exits with status 1 within the heartbeat timeout plus 2 seconds and the platform restarts it. The old process may overlap a new one by up to heartbeat interval + timeout + 2 s.
 - Worst-case startup is about 157 s with the defaults; the container's healthcheck start period is 180 s.
 

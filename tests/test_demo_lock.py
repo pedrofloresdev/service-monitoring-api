@@ -136,7 +136,9 @@ class TestAcquire:
     def test_connector_gets_the_lock_connection_options_not_the_engine(self) -> None:
         connector = Connector(FakeConnection())
         _acquire(connector, FakeClock(), _config())
-        assert connector.calls == [connect_kwargs(URL, keepalive_k=30)]  # RNF-3: psycopg2 only
+        assert connector.calls == [
+            connect_kwargs(URL, keepalive_k=30, heartbeat=1)
+        ]  # RNF-3: psycopg2 only
 
     def test_held_lock_is_retried_every_second_until_the_wait_ends(self) -> None:
         conn = FakeConnection(try_lock=[False])

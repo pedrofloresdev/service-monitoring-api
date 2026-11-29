@@ -150,7 +150,7 @@ class DemoLock:
         """Take the lock, retrying every second until the wait ends; None when stopped."""
         database = lock_database(database_url)
         key = lock_key(config.name, database)
-        kwargs = connect_kwargs(database_url, config.keepalive)
+        kwargs = connect_kwargs(database_url, config.keepalive, config.heartbeat)
         password = kwargs.get("password")
         deadline = clock() + config.wait
         reached = False

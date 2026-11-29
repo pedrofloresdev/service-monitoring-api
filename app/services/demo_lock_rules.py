@@ -80,6 +80,16 @@ def keepalive_settings(k: int) -> tuple[int, int, int]:
     return max(1, k // 3), max(1, k // 9), KEEPALIVE_PROBES
 
 
+def idle_session_timeout_ms(heartbeat: int) -> int:
+    """Three heartbeat intervals, in milliseconds (spec 003d amendment 1, RF-6a).
+
+    A live holder runs a heartbeat query every interval, so it is never idle that long. A
+    holder that vanished, even behind a connection proxy where the TCP probes of RF-6 only
+    reach the proxy, loses its session and the lock.
+    """
+    return 3 * heartbeat * 1000
+
+
 def merge_options(existing: str | None, ours: dict[str, int]) -> str:
     """Append our `-c` settings after the URL's own, so ours take precedence."""
     parts = [existing] if existing else []
@@ -87,7 +97,7 @@ def merge_options(existing: str | None, ours: dict[str, int]) -> str:
     return " ".join(parts)
 
 
-def connect_kwargs(database_url: str, keepalive_k: int) -> dict[str, Any]:
+def connect_kwargs(database_url: str, keepalive_k: int, heartbeat: int) -> dict[str, Any]:
     """psycopg2 keyword arguments: the URL's parts and query, then the lock options (R14)."""
     url = make_url(database_url)
     kwargs: dict[str, Any] = {}
@@ -111,6 +121,7 @@ def connect_kwargs(database_url: str, keepalive_k: int) -> dict[str, Any]:
             "tcp_keepalives_idle": idle,
             "tcp_keepalives_interval": interval,
             "tcp_keepalives_count": count,
+            "idle_session_timeout": idle_session_timeout_ms(heartbeat),
         },
     )
     return kwargs

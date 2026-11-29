@@ -139,7 +139,7 @@ Rules for every task:
     - a manual compose run with demo mode on and a second instance holding the lock shows `/health` 200 and `/api/v1/status` 503 with `Retry-After` from the waiting instance. Once the first instance stops, the waiting one takes over and serves the API;
     - all quality checks are green.
 
-- [ ] **T13. Idle session timeout, tests first, and docs.** RF-6a, RF-10
+- [x] **T13. Idle session timeout, tests first, and docs.** RF-6a, RF-10
   - Rule and `connect_kwargs` tests, then the postgres test (red), then the change (plan §14.4).
   - Then the RF-10 additions in `docs/architecture.md` §8 and the README.
   - Then the manual Neon check (plan §14.5).

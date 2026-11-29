@@ -19,8 +19,14 @@ import pytest
 from sqlalchemy.engine import make_url
 
 from app.core.demo_settings import LockConfig
-from app.services.demo_lock import DemoLock
-from app.services.demo_lock_rules import APPLICATION_NAME, keepalive_settings
+from app.services.demo_lock import TRY_LOCK_SQL, DemoLock
+from app.services.demo_lock_rules import (
+    APPLICATION_NAME,
+    connect_kwargs,
+    keepalive_settings,
+    lock_database,
+    lock_key,
+)
 
 pytestmark = pytest.mark.postgres
 
@@ -238,6 +244,47 @@ def test_keepalive_applied_to_lock_session(database: str) -> None:
         assert tuple(values) == keepalive_settings(30)
     finally:
         lock.close()
+
+
+def test_idle_session_timeout_applied_to_lock_session(database: str) -> None:
+    lock = DemoLock.acquire(_config(heartbeat=2), database, stop=threading.Event())
+    assert lock is not None
+    try:
+        with lock._conn.cursor() as cursor:
+            cursor.execute("SHOW idle_session_timeout")
+            assert cursor.fetchone()[0] == "6s"  # spec 003d RF-6a: three heartbeats
+    finally:
+        lock.close()
+
+
+def test_a_silent_holder_loses_the_lock_within_three_heartbeats(database: str) -> None:
+    """RF-6a: a holder that stops talking (no heartbeat, connection left open) loses the lock.
+
+    Behind a connection proxy the client's death looks exactly like this to the database.
+    """
+    key = lock_key("pytest-demo", lock_database(database))
+    silent = psycopg2.connect(**connect_kwargs(database, keepalive_k=30, heartbeat=1))
+    silent.autocommit = True
+    with silent.cursor() as cursor:
+        cursor.execute(TRY_LOCK_SQL, {"key": key})
+        assert cursor.fetchone()[0] is True
+    started = time.monotonic()
+    other = psycopg2.connect(database)
+    other.autocommit = True
+    try:
+        acquired_after = None
+        with other.cursor() as cursor:
+            while time.monotonic() - started < 10:
+                cursor.execute(TRY_LOCK_SQL, {"key": key})
+                if cursor.fetchone()[0]:
+                    acquired_after = time.monotonic() - started
+                    break
+                time.sleep(0.2)
+        assert acquired_after is not None, "the silent holder kept the lock"
+        assert 2.5 <= acquired_after <= 6  # idle_session_timeout = 3 s, plus a margin
+    finally:
+        other.close()
+        silent.close()
 
 
 # ---------------------------------------------------------------------------
