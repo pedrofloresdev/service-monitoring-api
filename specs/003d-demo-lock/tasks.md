@@ -130,7 +130,7 @@ Rules for every task:
   - `tests/test_waiting_responder.py` (red), then `app/services/waiting_responder.py` (plan §14.2).
   - Done when every case in plan §14.5 for the responder passes, and ruff, format, mypy and pytest are green with coverage at or above the floor.
 
-- [ ] **T12. Start command wiring, tests first.** RF-4, RF-5a, RF-8
+- [x] **T12. Start command wiring, tests first.** RF-4, RF-5a, RF-8
   - Add the `test_serve.py` cases from plan §14.5 (red), then the `app/serve.py` changes (plan §14.3).
   - Done when:
     - the order and cleanup tests pass;

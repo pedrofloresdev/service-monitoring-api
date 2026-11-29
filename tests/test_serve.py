@@ -16,6 +16,7 @@ from app import serve
 from app.core import demo_settings, runtime
 from app.core.demo_settings import LockConfig
 from app.services.demo_lock import LockRefused
+from app.services.waiting_responder import ResponderError
 
 PG_URL = "postgresql://demo:pw@db:5432/app"
 SEED = '[{"name": "Example", "url": "https://example.com/"}]'
@@ -54,6 +55,28 @@ class FakeLock:
         self.closed = True
 
 
+class FakeResponder:
+    """Stands in for the waiting responder (spec 003d RF-5a)."""
+
+    def __init__(self, steps: list[str], refuse: str | None) -> None:
+        self.steps = steps
+        self.refuse = refuse
+        self.running = False
+        self.bound: tuple[str, int] | None = None
+
+    def start(self, host: str, port: int) -> None:
+        if self.refuse is not None:
+            raise ResponderError(self.refuse)
+        self.bound = (host, port)
+        self.running = True
+        self.steps.append("responder:start")
+
+    def stop(self) -> None:
+        if self.running:  # idempotent, like the real one
+            self.running = False
+            self.steps.append("responder:stop")
+
+
 class Harness:
     """Records every step the start command takes."""
 
@@ -67,6 +90,13 @@ class Harness:
         self.server_state: dict[str, Any] = {}
         self.acquired_with: list[tuple[LockConfig, str]] = []
         self.stop_during_migrations = False
+        self.responders: list[FakeResponder] = []
+        self.responder_refuses: str | None = None
+
+    def make_responder(self) -> FakeResponder:
+        responder = FakeResponder(self.steps, self.responder_refuses)
+        self.responders.append(responder)
+        return responder
 
     def acquire(self, config: LockConfig, url: str, *, stop: threading.Event) -> Any:
         self.steps.append("lock")
@@ -93,7 +123,12 @@ class Harness:
         }
 
     def main(self) -> int:
-        return serve.main(acquire=self.acquire, migrate=self.migrate, run_server=self.run_server)
+        return serve.main(
+            acquire=self.acquire,
+            migrate=self.migrate,
+            run_server=self.run_server,
+            responder=self.make_responder,
+        )
 
 
 @pytest.fixture
@@ -148,6 +183,11 @@ class TestDemoModeOff:
                 "reload": False,
             }
         ]
+
+    def test_no_waiting_responder(self, harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("DATABASE_URL", PG_URL)
+        assert harness.main() == 0
+        assert harness.responders == []  # RF-8
 
     def test_no_lock_no_single_process_rule_no_postgresql_requirement(
         self, harness: Harness, monkeypatch: pytest.MonkeyPatch
@@ -225,7 +265,16 @@ class TestDemoModeOn:
     ) -> None:
         _demo_env(monkeypatch, PORT="8080")
         assert harness.main() == 0
-        assert harness.steps == ["settings", "lock", "heartbeat", "migrations", "server"]
+        assert harness.steps == [
+            "settings",
+            "responder:start",  # RF-5a: before the lock wait
+            "lock",
+            "heartbeat",
+            "migrations",
+            "responder:stop",  # just before the server binds the port
+            "server",
+        ]
+        assert harness.responders[0].bound == ("0.0.0.0", 8080)
         assert harness.server_calls == [
             {
                 "app": "app.main:app",
@@ -344,7 +393,7 @@ class TestDemoModeOn:
         )
         assert harness.main() == 1
         assert _errors(caplog) == ["Demo mode could not reach the database to take the demo lock"]
-        assert harness.steps == ["settings", "lock"]
+        assert harness.steps == ["settings", "responder:start", "lock", "responder:stop"]
 
     def test_stop_during_the_lock_wait_exits_0(
         self, harness: Harness, monkeypatch: pytest.MonkeyPatch
@@ -352,7 +401,7 @@ class TestDemoModeOn:
         _demo_env(monkeypatch)
         harness.lock_result = None
         assert harness.main() == 0
-        assert harness.steps == ["settings", "lock"]
+        assert harness.steps == ["settings", "responder:start", "lock", "responder:stop"]
 
     def test_failed_migrations_refuse_and_release_the_lock(
         self, harness: Harness, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
@@ -362,6 +411,7 @@ class TestDemoModeOn:
         assert harness.main() == 1
         assert _errors(caplog) == ["Migrations failed (exit status 1)"]
         assert "server" not in harness.steps and harness.lock.closed
+        assert harness.steps[-1] == "responder:stop"
 
     def test_stop_during_migrations_exits_0_and_releases_the_lock(
         self, harness: Harness, monkeypatch: pytest.MonkeyPatch
@@ -370,6 +420,30 @@ class TestDemoModeOn:
         harness.stop_during_migrations = True
         assert harness.main() == 0
         assert "server" not in harness.steps and harness.lock.closed
+        assert harness.steps[-1] == "responder:stop"
+
+    def test_a_port_in_use_refuses_before_the_lock(
+        self, harness: Harness, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        _demo_env(monkeypatch, PORT="8080")
+        harness.responder_refuses = "Demo mode could not listen on port 8080: Address in use"
+        assert harness.main() == 1
+        assert _errors(caplog) == ["Demo mode could not listen on port 8080: Address in use"]
+        assert harness.steps == ["settings"]  # no lock attempt
+
+    def test_the_responder_is_stopped_if_the_server_fails(
+        self, harness: Harness, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _demo_env(monkeypatch)
+
+        def broken_server(app: str, **options: Any) -> None:
+            harness.steps.append("server")
+            raise RuntimeError("bind failed")
+
+        harness.run_server = broken_server  # type: ignore[method-assign]
+        with pytest.raises(RuntimeError):
+            harness.main()
+        assert not harness.responders[0].running and harness.lock.closed
 
 
 def test_stop_demo_jobs_stops_the_scheduler(monkeypatch: pytest.MonkeyPatch) -> None:
