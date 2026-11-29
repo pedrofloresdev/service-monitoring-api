@@ -24,6 +24,18 @@ Clarify passes 1 (67 items) and 2 (41 items) were resolved with the owner on 202
 
 T1 measured the real host. On Render's free subdomain, `X-Forwarded-For` reaches the app with **three appended entries**: `client, Cloudflare edge, Render internal proxy`. This held on 15 of 15 requests, GET and POST alike. A forged header and a second header line only add entries on the left, so the client is always the third entry from the right. The spec's original "exactly one proxy, hops = 1" would key every visitor to Render's internal address, so all visitors would share one rate-limit budget and one per-client cap. HC-3, RF-4 and the edge case now take the hops from the measured chain, which is 3 on Render. Using a header that carries the client address directly, such as `CF-Connecting-IP`, would need a change to spec 003b's client identification, and stays out of scope.
 
+## Amendment 2 (2026-11-29): start-first deploys and a vanished lock holder
+
+T1 and T2 found two facts that HC-5 and the original plan didn't allow for:
+- **Render's free deploys are start-first.** The new instance starts, and the old one stops only once the new one passes its health check. No stop-first option exists: a deploy on a suspended service resumes the old version first.
+- **Neon keeps a vanished holder's demo lock.** When a holder's network disappears without its connection closing, Neon's proxy keeps the lock for more than 21 minutes.
+
+Spec 003d amendment 1 (approved 2026-11-29) fixes both:
+- a **waiting responder** answers `/health` while a new process waits for the lock;
+- **`idle_session_timeout`** on the lock connection frees a vanished holder's lock within three heartbeat intervals.
+
+This spec now relies on them. HC-5 accepts a host that stops the old instance once the new one is healthy. RF-15 describes the handover instead of a stop-first procedure. The out-of-scope rule allows exactly this 003d change.
+
 ## Owner-approved exception to constitution principle 5
 
 Principle 5 says nothing is configured by hand in a database console. Some Neon operations can't be done from files, so the owner approves this exception (2026-11-29), limited to **Neon account operations**:
@@ -66,7 +78,7 @@ The plan chooses an API host that meets all of the following on its free tier, v
 - **HC-2:** it runs exactly one instance, honours the `PORT` it provides, and doesn't set more than one worker process.
 - **HC-3:** it serves HTTPS on a free subdomain, through a fixed chain of proxies in which every proxy appends one `X-Forwarded-For` entry. The client's address is therefore always at the same position from the right, equal to the chain length, which becomes the trusted proxy hops. This is verified from two networks, with a forged header and with two header lines.
 - **HC-4:** the app is reachable only through that proxy chain, with no second public address that bypasses it.
-- **HC-5:** a deploy stops the old instance before starting the new one.
+- **HC-5:** a deploy stops the old instance either before starting the new one, or once the new one passes its health check (start-first), and in both cases within the demo lock wait (spec 003d RF-5a).
 - **HC-6:** it has a configurable health check path with a start-up grace of at least the value in RF-18, preferably set from the repository file (HC-9).
 - **HC-7:** it restarts an exited or unhealthy instance automatically, with backoff, and its logs or events show each restart.
 - **HC-8:** a deploy can be triggered from CI, its own deploy-on-push can be turned off, and it keeps a deploy history with a way to redeploy an earlier version.
@@ -106,7 +118,7 @@ The plan chooses an API host that meets all of the following on its free tier, v
 ### Deploys
 - **RF-13:** WHEN a `master` commit becomes a passing commit while it is still the head of `master`, THE SYSTEM SHALL deploy it to the live demo without manual steps. A commit that is no longer the head when its run passes, such as a late green re-run of an older commit, is never deployed automatically, so the demo can't be downgraded. An intermediate commit may be skipped when a newer one passes first. Every merge deploys, including docs-only merges, with their brief downtime (RF-15).
 - **RF-14:** THE SYSTEM SHALL NOT deploy automatically a commit that isn't a passing commit. The deploy trigger is defined in a workflow file in the repository. It runs only after the required checks pass, and it is not itself a required check. The host's own deploy-on-push is turned off (HC-8), and that setting is recorded in the maintainer docs. A pull request, a fork or a branch other than `master` can never trigger a deploy or read the deploy credential. The owner MAY manually deploy the current `master` head if it is a passing commit (this is how the first deploy happens), redeploy the live commit, or roll back under RF-16. A manual deploy never puts a commit that isn't a passing commit on the demo. If the head's run fails, the demo keeps the last commit deployed, even if an intermediate passing commit was skipped, until a fixing PR passes.
-- **RF-15:** WHILE a deploy replaces the running version, THE SYSTEM SHALL stop the old instance before starting the new one (HC-5), so at most one instance ever runs demo mode. The demo is unavailable for about one start-up during each deploy. That is accepted.
+- **RF-15:** WHILE a deploy replaces the running version, at most one instance SHALL ever run demo mode. The new instance waits for the demo lock, answering only `/health` (spec 003d RF-5a), until the host stops the old one, which releases the lock as it stops (HC-5). Requests that reach the new instance before it holds the lock get 503 with `Retry-After`. The demo is unavailable, or answers 503, for about one start-up during each deploy. That is accepted.
 - **RF-16:** IF a deploy failure occurs (see Definitions), THEN it SHALL be visible to the owner in the host's deploy history or logs. The demo stays unavailable until the owner rolls back or a fixing PR is deployed. A rollback goes to the **last healthy commit**: the last commit that answered `GET /health` with 200 on the demo. It is allowed only if the failing commit adds no migration file compared with it, checked from the git history. Otherwise the new schema may already be applied, so the fix goes forward through a PR.
 
 ### Health and restarts
@@ -156,7 +168,7 @@ The plan chooses an API host that meets all of the following on its free tier, v
 All of these are accepted behavior. The ones that need action are covered by the requirements above.
 
 - **Sleep in the middle of a check or a metric write.** The check is lost and never invented. A reset cut off by sleep is rolled back by the database and caught up at wake (spec 003c).
-- **An instance killed without closing its database connection.** The lock stays held until the database detects the dead connection (spec 003d keepalive). Through Neon's own proxy this may take longer, so OQ-3 measures it. If it takes longer than the lock wait, the start fails and RF-19 starts it again; that is a deploy failure only past the 10-minute limit. RF-20's 60 s target doesn't apply to this case.
+- **An instance killed without closing its database connection.** A normal kill closes the connection, and the lock is free at once (measured in T2). If the network disappears instead, Neon's proxy keeps the session alive (more than 21 minutes in T2), but spec 003d RF-6a ends it within three heartbeat intervals (30 s by default, measured 26 s). If the new start's lock wait runs out first, RF-19 starts it again; that is a deploy failure only past the 10-minute limit. RF-20's 60 s target doesn't apply to this case.
 - **The database is suspended when the API wakes.** The first connection is slower. It still fits within the start-up grace (RF-18), and RF-20's target includes it.
 - **The database drops connections while the demo runs.** The lock heartbeat fails and the process exits (spec 003d), and RF-19 restarts it. Committed visitor data is kept, after a deploy too.
 - **A reset is missed while asleep.** It runs at the next wake (RF-21).
@@ -177,7 +189,7 @@ All of these are accepted behavior. The ones that need action are covered by the
 - Backups and restore of the demo database. Its data is disposable.
 - External uptime monitoring or alerting for the demo.
 - More than one instance, scaling, a staging environment and preview deploys per PR.
-- Any change to API behavior or to the demo features of specs 003a to 003d. That includes how the status and uptime figures treat sleep gaps.
+- Any change to API behavior or to the demo features of specs 003a to 003d, except spec 003d amendment 1 (the waiting responder and the lock connection's idle session timeout), made for this deployment. That includes how the status and uptime figures treat sleep gaps.
 - The local compose file's hardcoded database password (the separately tracked principle 7 gap).
 - Authentication for writes (roadmap api-auth).
 
@@ -192,7 +204,7 @@ Go-live checks run on the live demo before the README link is published (RF-23).
   - the direct endpoint is used, and the host logs show no restart for 30 minutes under test traffic;
   - the schema matches the migrations, and the session time zone is UTC (RF-7 to RF-10).
 - No credential value appears in the repository history, the README, CI logs or host build logs. This is checked by searching them for the real secret values, which the owner holds, and for database connection strings. The deploy credential is readable only by `master` push runs in this repository. Non-secret settings are in the repository, or recorded in the maintainer docs when only the dashboard allows them (RF-11, RF-12).
-- A merged PR reaches the live demo without manual steps once its push run passes. The deploy trigger's configuration and run logs show that a PR run never deploys and that a `master` deploy starts only after the required checks pass and only for the current head. The host's deploy-on-push is off. The old instance stops before the new one starts (RF-13 to RF-15).
+- A merged PR reaches the live demo without manual steps once its push run passes. The deploy trigger's configuration and run logs show that a PR run never deploys and that a `master` deploy starts only after the required checks pass and only for the current head. The host's deploy-on-push is off. During a deploy, the new instance answers `/health` while it waits and takes the lock only after the old one has stopped, so the logs never show two holders (RF-13 to RF-15).
 - A deliberately failing deploy, made by setting one invalid non-secret demo setting (spec 003d then refuses to start and exits with status 1), shows the following:
   - the failure is visible in the host's history or logs;
   - the host restarts the process automatically with backoff;
