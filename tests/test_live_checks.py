@@ -252,6 +252,18 @@ class TestSmoke:
         with _client(_demo(notice=False)) as client:
             assert smoke(client, BASE, ["Example"]) == ["GET / has no demo_notice"]
 
+    def test_a_rate_limited_status_reports_the_code(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/health":
+                return httpx.Response(200)
+            return httpx.Response(429, json={"detail": "Rate limit exceeded"})
+
+        with _client(handler) as client:
+            assert smoke(client, BASE, ["Example"]) == [
+                "GET /api/v1/status returned 429",
+                "GET / returned 429",
+            ]
+
     def test_an_unreachable_demo(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
             raise httpx.ConnectError("down")
