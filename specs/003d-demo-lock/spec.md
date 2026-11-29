@@ -87,7 +87,7 @@ Read once at startup, validated only while demo mode is on (003a RF-2). Integers
   - every other request answers 503 with `Retry-After: 5` and `{"detail": "Demo is starting. Retry in a few seconds."}`;
   - it reads no request body, keeps no state about clients, and logs nothing about them (003b RF-12);
   - it never delays taking the lock, the heartbeat or a stop signal. A stop signal ends it together with the process (RF-5);
-  - it stops listening before the server binds the same port. The gap without a listener is the time to start the server, well under one second;
+  - it stops listening before the server binds the same port. The gap without a listener is the application's own start-up, because the server binds the port only after it: a few seconds on a small instance (measured about 4 s on Render's free 0.1 CPU in spec 004's first deploy, seen by clients as 502 from the platform). That is accepted, and a pre-bound socket handover is out of scope;
   - IF the port can't be bound (for example, it is already in use), THEN THE SYSTEM SHALL refuse with `Demo mode could not listen on port <port>: <reason>`.
 
   While demo mode is off, there is no waiting responder (RF-8).
