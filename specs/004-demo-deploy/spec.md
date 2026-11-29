@@ -102,7 +102,7 @@ The plan chooses an API host that meets all of the following on its free tier, v
   - its first 3 stored checks on the live demo are UP, which means its expected status code without a redirect;
   - its `robots.txt` doesn't disallow `/`, either for all user agents (`*`) or for the user agent the checks send.
 
-  At the default interval, each seeded site receives one request every 300 s.
+  Each seed sets a check interval of 300 s, so each seeded site receives one request every 300 s. Seeds aren't subject to the visitor minimum, so without it they would use the app's default of 60 s (found on the live demo, 2026-11-29).
 - **RF-6:** WHEN the live demo is running, THE SYSTEM SHALL identify clients as spec 003b RF-8 describes, with the trusted proxy hops from RF-4. Requests from two networks count as two clients. A client-supplied `X-Forwarded-For` value doesn't change which client a request is counted as. This relies on HC-3 and HC-4. If the host serves IPv6 clients, an IPv6 client is also counted as spec 003b defines (grouped by prefix); otherwise only IPv4 is verified, and that is recorded.
 
 ### Database

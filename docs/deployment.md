@@ -12,7 +12,7 @@ How the public demo runs, how it is set up, deployed, rolled back and checked. S
 | Image | `ghcr.io/pedrofloresdev/service-monitoring-api:<sha>` (public), plus `:latest` | built by `.github/workflows/deploy.yml` for each deployed commit |
 | Database | Neon free, project for the demo, AWS us-east-1, PostgreSQL 15, direct endpoint | scale-to-zero after 5 minutes idle; 100 CU-hours and 1 GB per month |
 | Deploy trigger | `.github/workflows/deploy.yml` | after CI passes on `master`, or run by hand |
-| Non-secret settings | `render.yaml` | Blueprint auto-sync off (section 5) |
+| Non-secret settings | `render.yaml` | Blueprint auto-sync off (section 5). Seeds set `check_interval: 300`, one request every 5 minutes per site. |
 
 ## 2. One-time Neon setup (constitution principle 5 exception, spec 004)
 
