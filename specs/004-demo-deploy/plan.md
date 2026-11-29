@@ -22,6 +22,16 @@ Spec: [spec.md](spec.md) (approved 2026-11-29). Branch: `feature/004-demo-deploy
 
 Polling from inside the limited container (an earlier attempt) ran `python` in the same CPU budget and doubled the time to 51 s. That number is discarded.
 
+### Verified on Render (T1, 2026-11-29, throwaway service `http-https-echo-37`)
+
+| Check | Result |
+|---|---|
+| HTTPS, `curl` without `-k` | 200, certificate verified (`ssl_verify_result 0`) |
+| Plain HTTP | 301 to the HTTPS URL |
+| `X-Forwarded-For` shape | `client, Cloudflare edge, Render internal`: 3 entries on 15 of 15 requests (GET and POST); the third from the right was always the probing machine's public address. A forged header and a second header line only add entries on the left. So hops = 3 (spec amendment 1). |
+| HC-4 | the hostname resolves only to Cloudflare addresses (`216.24.57.x`, via `*.cdn.cloudflare.net`) |
+| IPv6 | no AAAA record for the service hostname; IPv6 not served (and the probing network has none) |
+
 ### Desk research (official docs, 2026; verified on the real services in T1 and T2)
 
 - **Render free web service:**
@@ -52,7 +62,7 @@ Polling from inside the limited container (an earlier attempt) ran `python` in t
 
 | # | Decision | Discarded alternative | Why |
 |---|---|---|---|
-| D1 | **Host: Render**, free web service, image-backed (OQ-1). | Koyeb (blue-green with no way to suspend in between; a snapshot wake freezes the process, so every wake becomes a lock-heartbeat exit and restart); Fly.io and Cloud Run (fail HC-10). | Render meets HC-1 to HC-4 and HC-6 to HC-10 by its docs, and HC-5 by the suspend procedure (D3). It stops and restarts the process on spin-down, so every wake is a clean start (RF-21). |
+| D1 | **Host: Render**, free web service, image-backed (OQ-1). HC-3 holds with a fixed 3-proxy chain (Cloudflare, Render load balancer, Render internal proxy), so hops = 3 (spec amendment 1). | Koyeb (blue-green with no way to suspend in between; a snapshot wake freezes the process, so every wake becomes a lock-heartbeat exit and restart); Fly.io and Cloud Run (fail HC-10). | Render meets HC-1 to HC-4 and HC-6 to HC-10 by its docs, and HC-5 by the suspend procedure (D3). It stops and restarts the process on spin-down, so every wake is a clean start (RF-21). |
 | D2 | **The deploy workflow builds the image and pushes it to GitHub Container Registry (public, tagged with the commit SHA). Render runs that image.** | Render builds from the repository on each deploy. | With stop-first, Render's build (several minutes on free) would happen during the downtime. A prebuilt image limits the downtime to pull plus start (RF-15: "about one start-up"). An immutable tag per commit also makes a rollback exact (RF-16). |
 | D3 | **Stop-first by procedure:** suspend, wait until suspended, set the image, resume, then wait for live and healthy. All of this runs in the deploy workflow through Render's API. | Accept start-first. | Under start-first every deploy fails (see §0). 003d RF-10 already names stop-first as the requirement for such platforms. |
 | D4 | **The deploy trigger is a separate workflow** (`deploy.yml`) on `workflow_run` of `CI`, plus `workflow_dispatch` for the owner. | A deploy job inside `ci.yml`. | A separate workflow can't be confused with a required check (RF-14), and its permissions and secrets are isolated from PR runs. `workflow_run` fires only after the whole CI run has finished. |
@@ -72,7 +82,7 @@ Polling from inside the limited container (an earlier attempt) ran `python` in t
 | `tools/live_checks.py` | new | CLI. `smoke` (RNF-5); `latency` (RNF-2: one warm-up, then 20 sequential requests, p95); `wake` (RNF-3: time from the first request to `/health` 200); `ratelimit` (RF-6: requests until 429, prints `Retry-After`, with an optional forged `X-Forwarded-For`); `seeds` (RF-5: status without a redirect, plus `robots.txt` for `*` and the check user agent). | RF-5, RF-6, RF-20, RNF-2, RNF-3, RNF-5 |
 | `tests/test_deploy_rules.py`, `tests/test_render_deploy.py`, `tests/test_live_checks.py` | new | Unit tests, with `httpx.MockTransport` for the API calls. No network access. | all of the above |
 | `.github/workflows/deploy.yml` | new | Gate, then build and push the image, then release through the `demo` environment (§3.1). Actions pinned by SHA, as in `ci.yml`. | RF-11, RF-13 to RF-16 |
-| `render.yaml` | new | Blueprint: one web service, `runtime: image`, `plan: free`, `region: virginia`, `healthCheckPath: /health`, `numInstances: 1`. Non-secret environment: `DEMO_MODE=true`, `DEMO_TRUSTED_PROXY_HOPS=1`, `WEB_CONCURRENCY=1`, `DEMO_SEED_SERVICES` (owner-confirmed list), `DATABASE_URL` `sync: false`. | RF-3, RF-4, RF-12, RF-17 |
+| `render.yaml` | new | Blueprint: one web service, `runtime: image`, `plan: free`, `region: virginia`, `healthCheckPath: /health`, `numInstances: 1`. Non-secret environment: `DEMO_MODE=true`, `DEMO_TRUSTED_PROXY_HOPS=3`, `WEB_CONCURRENCY=1`, `DEMO_SEED_SERVICES` (owner-confirmed list), `DATABASE_URL` `sync: false`. | RF-3, RF-4, RF-12, RF-17 |
 | `Dockerfile` | unchanged | Render ignores `HEALTHCHECK` and uses `healthCheckPath`. The start command and `PORT` handling are already right (003d). | RF-3 |
 | `docs/deployment.md` | new | Maintainer docs (RF-24), section by section as the spec lists them. Also: the Render and Neon dashboard-only settings with their values, the GitHub environment and secret names, the suspend, sync, resume procedure for `render.yaml` changes, and the manual deploy and rollback runs of `deploy.yml`. | RF-12, RF-18, RF-24 |
 | `README.md` | changed | New "Live demo" section (RF-22). The URL and wake figure are filled in by the second PR (D10). The "Running a public demo" section points to `docs/deployment.md`. | RF-22, RF-23 |
@@ -153,7 +163,7 @@ classify_deploy(status: str) -> "pending" | "live" | "failed"
    - `curl` over HTTPS with no `-k` succeeds, and plain HTTP gives a redirect or refusal (RF-1, RF-2);
    - HC-4: Render's docs, plus no other hostname answering.
 5. **Latency:** `live_checks latency` (RNF-2). Then wait at least one general window (60 s).
-6. **Client identification:** `live_checks ratelimit` from network A until 429, while network B gets 200. Then from A with a forged `X-Forwarded-For`: still 429. IPv6 too if Render serves it (RF-6).
+6. **Client identification:** confirm the chain is still 3 entries (the echo of a request header isn't available on the real app, so this is done with a throwaway echo service in the same region, or by re-running T1's probe). Then `live_checks ratelimit` from network A until 429, while network B gets 200. Then from A with a forged `X-Forwarded-For`: still 429. IPv6 too if Render serves it (RF-6).
 7. **30-minute run:** with test traffic (`live_checks smoke` every 2 minutes), the Render events show no restart (RF-9).
 8. **Wake, three times:** idle more than 15 minutes, confirm the instance stopped (Render events) and Neon suspended (Neon console, read-only), then `live_checks wake`. Once more across 00:00 UTC for a wake with a reset due (RNF-3, RF-20, RF-21).
 9. **Rollback:** `deploy.yml` manual rollback to the previous healthy commit, then `smoke`, then redeploy the head (RF-16, HC-8).
@@ -171,7 +181,7 @@ classify_deploy(status: str) -> "pending" | "live" | "failed"
 | Where | Name | Value | Secret? |
 |---|---|---|---|
 | Render (`render.yaml`) | `DEMO_MODE` | `true` | no |
-| Render (`render.yaml`) | `DEMO_TRUSTED_PROXY_HOPS` | `1` | no |
+| Render (`render.yaml`) | `DEMO_TRUSTED_PROXY_HOPS` | `3`, the chain measured in T1 (spec amendment 1) | no |
 | Render (`render.yaml`) | `WEB_CONCURRENCY` | `1`, set explicitly so a platform default can't break 003d | no |
 | Render (`render.yaml`) | `DEMO_SEED_SERVICES` | 2 to 5 seeds confirmed by the owner (OQ-2; the candidates in §0) | no |
 | Render (dashboard, `sync: false`) | `DATABASE_URL` | `postgresql://<role>:<password>@<direct-host>/<db>?sslmode=verify-full&sslrootcert=/etc/ssl/certs/ca-certificates.crt&channel_binding=require` | **yes** |
@@ -212,7 +222,7 @@ If use approaches the Neon compute limit, the demo becomes unavailable until the
 
 1. **T1: verify Render** (owner creates the account; throwaway service from a public echo image):
    - HC-2 to HC-5, HC-7 to HC-10;
-   - the `X-Forwarded-For` shape (one appended entry, the client rightmost);
+   - the `X-Forwarded-For` shape: a fixed chain, its length and the client's position;
    - IPv6;
    - the suspend, image, resume order;
    - the wake behavior;
@@ -276,7 +286,7 @@ No new dependency and no schema or migration change.
 ## 10. Risks and stop points
 
 - **HC-5 can't be met** (Render doesn't allow the suspend, image, resume order on the free tier). The plan stops in T1 and goes back to the owner. The fallback options are an always-on paid instance (outside the spec) or a different host.
-- **Render's proxy chain isn't one appended hop** (for example, a CDN in front adds a second entry). T1 stops. The spec amendment would be hops = 2.
+- **Render's proxy chain changes length after go-live.** Measured in T1 as 3 entries (spec amendment 1). A shorter chain makes the counted entry forgeable, and a longer one gives every visitor one shared address. The re-check rule in RF-24 covers it, and `docs/deployment.md` describes the probe.
 - **Neon keeps a dead session's lock longer than the 60 s lock wait** through its proxy. T2 stops. Options are raising `DEMO_LOCK_WAIT_SECONDS` (still a default change, so it needs a spec amendment) or accepting a slower restart.
 - **Wake time:** the measured start-up is about 24 s on 0.1 CPU with a warm local database. Render's container start and Neon's cold start add to that, and T1 and step 8 measure the total against RF-20's 60 s.
 - **The Neon free plan changes** (limits or versions): recorded in `docs/deployment.md`, and the spec is amended if RF-7 is affected.

@@ -11,7 +11,7 @@ Spec: [spec.md](spec.md). Plan: [plan.md](plan.md). One task at a time, each com
     - create an API key and keep it in a local environment variable for the probe run.
   - Probe, in order:
     1. HTTPS on the free subdomain with `curl` and no `-k`; plain HTTP is redirected or refused.
-    2. The `X-Forwarded-For` the app receives: one appended entry with the client address rightmost, from two networks, and with a forged header.
+    2. The `X-Forwarded-For` the app receives: a fixed chain, its length and the client's position, from two networks, with a forged header and with two header lines (spec amendment 1: 3 on Render).
     3. The connection address the app sees, and any second hostname (HC-4).
     4. IPv6 reachability.
     5. The `PORT` value, and whether `WEB_CONCURRENCY` is set by default.
@@ -84,12 +84,12 @@ Spec: [spec.md](spec.md). Plan: [plan.md](plan.md). One task at a time, each com
   - Done when:
     - the seed list passes `python -m tools.live_checks seeds` (RF-5, part 1);
     - `actionlint` (run in a throwaway container, not added as a dependency) reports no errors for `deploy.yml`;
-    - `render.yaml` sets only the four demo variables from plan §4;
+    - `render.yaml` sets only the four demo variables from plan §4, with `DEMO_TRUSTED_PROXY_HOPS` equal to the chain measured in T1 (3);
     - a PR run on this branch shows the deploy gate skipped with the reason "not a push", with no build or release job and no secret read;
     - the owner's setup steps are confirmed done.
 
 - [ ] **T7. Documentation and constitution.** RF-12, RF-18, RF-22, RF-24, exception
-  - Add `docs/deployment.md` (every RF-24 item; dashboard-only settings with values; secret names only; the suspend, sync, resume procedure for `render.yaml` changes; manual deploy and rollback runs; the grace and lock-setting rule from RF-18).
+  - Add `docs/deployment.md` (every RF-24 item; dashboard-only settings with values; secret names only; the suspend, sync, resume procedure for `render.yaml` changes; manual deploy and rollback runs; the grace and lock-setting rule from RF-18; the measured proxy chain (3) and how to re-check it).
   - Add `docs/architecture.md` §12 (pipeline and stop-first, with the trade-offs moved to §13).
   - Add the README "Live demo" section without the link yet (RF-22 items, with placeholders for the URL and wake figure).
   - Add the principle 5 exception to `docs/constitution.md`.

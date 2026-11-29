@@ -12,13 +12,17 @@ Owner decisions that shape this spec:
 - **Free tiers, sleeping accepted.** The demo may sleep when idle and may sometimes be unavailable. The README says so.
 - **The database is Neon** (managed PostgreSQL), named by the owner. The plan chooses the API host against the host criteria below.
 - **Automatic deploys** after a merge to `master` passes CI.
-- **The host's free subdomain** is the public address, with exactly one proxy in front of the API, so trusted proxy hops = 1.
+- **The host's free subdomain** is the public address. The trusted proxy hops equal the host's measured proxy chain: **3 on Render** (amendment 1, below).
 - **Documented defaults** for every demo tunable except the proxy hops and the seeded services. The owner confirms the seeds before going live.
 - **Downtime is accepted and stated.** There are no backups, no external monitoring and no paid fallback.
 
 Clarify passes 1 (67 items) and 2 (41 items) were resolved with the owner on 2026-11-29. Their decisions are written into the requirements below. Two of them are owner decisions rather than exceptions, recorded here and in MEMORY.md:
 - **Sleep gaps aren't a principle 1 violation.** No metric is invented, dropped or changed: checks that never ran don't exist. The README states that the figures cover only the time the demo was awake (RF-22).
 - **The local compose password is not part of this deployment.** It stays the separately tracked principle 7 gap. The live demo never uses it.
+
+## Amendment 1 (2026-11-29): the proxy chain on Render
+
+T1 measured the real host. On Render's free subdomain, `X-Forwarded-For` reaches the app with **three appended entries**: `client, Cloudflare edge, Render internal proxy`. This held on 15 of 15 requests, GET and POST alike. A forged header and a second header line only add entries on the left, so the client is always the third entry from the right. The spec's original "exactly one proxy, hops = 1" would key every visitor to Render's internal address, so all visitors would share one rate-limit budget and one per-client cap. HC-3, RF-4 and the edge case now take the hops from the measured chain, which is 3 on Render. Using a header that carries the client address directly, such as `CF-Connecting-IP`, would need a change to spec 003b's client identification, and stays out of scope.
 
 ## Owner-approved exception to constitution principle 5
 
@@ -60,8 +64,8 @@ Every setting, and every later setting change, is written down in the maintainer
 The plan chooses an API host that meets all of the following on its free tier, verified against the real host before choosing:
 - **HC-1:** it builds and runs the project's container (or the Python app with the project start command).
 - **HC-2:** it runs exactly one instance, honours the `PORT` it provides, and doesn't set more than one worker process.
-- **HC-3:** it serves HTTPS on a free subdomain, through exactly one proxy that appends the client address as the rightmost `X-Forwarded-For` entry.
-- **HC-4:** the app is reachable only through that proxy, with no second public address that bypasses it.
+- **HC-3:** it serves HTTPS on a free subdomain, through a fixed chain of proxies in which every proxy appends one `X-Forwarded-For` entry. The client's address is therefore always at the same position from the right, equal to the chain length, which becomes the trusted proxy hops. This is verified from two networks, with a forged header and with two header lines.
+- **HC-4:** the app is reachable only through that proxy chain, with no second public address that bypasses it.
 - **HC-5:** a deploy stops the old instance before starting the new one.
 - **HC-6:** it has a configurable health check path with a start-up grace of at least the value in RF-18, preferably set from the repository file (HC-9).
 - **HC-7:** it restarts an exited or unhealthy instance automatically, with backoff, and its logs or events show each restart.
@@ -78,7 +82,7 @@ The plan chooses an API host that meets all of the following on its free tier, v
 ### Running in demo mode
 - **RF-3:** THE SYSTEM SHALL run the live demo with demo mode on, through the project start command (spec 003d), as a single process in a single instance (HC-2).
 - **RF-4:** THE SYSTEM SHALL configure the live demo with the code's default value for every demo tunable, with two exceptions:
-  - trusted proxy hops set to 1;
+  - trusted proxy hops set to the chain length measured for HC-3 (3 on Render);
   - a seed list of 2 to 5 services, confirmed by the owner before going live.
 
   This is a deployment rule inside 003a's allowed range of 1 to 20 seeds, not a new application limit.
@@ -87,7 +91,7 @@ The plan chooses an API host that meets all of the following on its free tier, v
   - its `robots.txt` doesn't disallow `/`, either for all user agents (`*`) or for the user agent the checks send.
 
   At the default interval, each seeded site receives one request every 300 s.
-- **RF-6:** WHEN the live demo is running, THE SYSTEM SHALL identify clients as spec 003b RF-8 describes with 1 hop. Requests from two networks count as two clients. A client-supplied `X-Forwarded-For` value doesn't change which client a request is counted as. This relies on HC-3 and HC-4. If the host serves IPv6 clients, an IPv6 client is also counted as spec 003b defines (grouped by prefix); otherwise only IPv4 is verified, and that is recorded.
+- **RF-6:** WHEN the live demo is running, THE SYSTEM SHALL identify clients as spec 003b RF-8 describes, with the trusted proxy hops from RF-4. Requests from two networks count as two clients. A client-supplied `X-Forwarded-For` value doesn't change which client a request is counted as. This relies on HC-3 and HC-4. If the host serves IPv6 clients, an IPv6 client is also counted as spec 003b defines (grouped by prefix); otherwise only IPv4 is verified, and that is recorded.
 
 ### Database
 - **RF-7:** THE SYSTEM SHALL store the live demo's data in a database on Neon's free tier, dedicated to the demo and empty before the first deploy. It SHALL run PostgreSQL 15, the major version of CI's PostgreSQL checks. If either version changes, this spec is amended.
@@ -159,7 +163,7 @@ All of these are accepted behavior. The ones that need action are covered by the
 - **A free-tier limit is reached, or Neon archives the inactive project.** The demo is unavailable until the limit resets or the owner restores it. This is stated in the README and maintainer docs. There is no paid fallback.
 - **A seeded site starts failing or blocks the checks.** The demo shows it as DOWN with real data. The owner may replace the seed through a PR. A seed removed from the list stays as a protected ordinary service (spec 003a RF-6), because no safe removal path exists while demo mode is on: switching demo mode off on the live database would leave it unprotected. This is a known gap for a future spec. If the site starts forbidding automated requests, the owner pauses the demo (RF-24) until that spec exists.
 - **A seed's DNS answer is temporarily not public at start-up.** Spec 003a refuses to start, and RF-19 retries with backoff until it resolves.
-- **The host's proxy differs from HC-3, or changes after go-live.** RF-6 fails its check. The deployment must not go live, or must be fixed, with hops = 1. The owner amends this spec. A change after go-live that the owner doesn't notice is an accepted risk.
+- **The host's proxy chain differs from HC-3, or changes after go-live.** RF-6 fails its check, and the deployment must not go live (or must be fixed) until the hops match the measured chain; the owner amends this spec. After go-live, a shorter chain would let a client forge the entry counted as its address and escape its limits, and a longer chain would give every visitor the same address (one shared budget). Either change that the owner doesn't notice is an accepted risk, covered by the re-check rule in RF-24.
 - **Visitors misuse the demo** to probe third parties, or enter personal data. The guarantees are the existing ones (specs 002, 003a, 003b): URL safety, caps, the minimum interval and rate limits. Visitor data is gone at the next reset.
 - **The clock jumps after a wake.** This is handled by spec 003c.
 - **Migrations fail partway, or a rollback would cross a migration.** Covered by RF-16: roll back only to a commit with the same migration files, otherwise fix forward.
@@ -181,7 +185,7 @@ All of these are accepted behavior. The ones that need action are covered by the
 
 Go-live checks run on the live demo before the README link is published (RF-23). The first deploy is a manual deploy of the current `master` head, a passing commit, by the owner (RF-14). The one disruptive check, a deliberately failing deploy, runs once with the owner's explicit OK at the time, and is repeated only when RF-24 says so. Its invalid setting is applied in the host's dashboard, never committed to the repository, so no deliberately broken commit enters `master`. The missed-reset wake measurement (RNF-3) needs the demo asleep across a reset slot, so it can be taken only once per day. Items that can only be checked after the merge are marked NOT YET VERIFIABLE in `validation.md` until done. The spec becomes "implemented" only when all of them are done, and each disruptive check is recorded there with its date and the owner's OK.
 
-- The live demo answers at the host's free HTTPS subdomain with demo mode on, the code defaults, hops = 1 and the confirmed seeds, each passing RF-5. `curl` accepts the certificate, and plain HTTP serves no API response (RF-1 to RF-5).
+- The live demo answers at the host's free HTTPS subdomain with demo mode on, the code defaults, the hops from RF-4 and the confirmed seeds, each passing RF-5. `curl` accepts the certificate, and plain HTTP serves no API response (RF-1 to RF-5).
 - From one network, the general rate limit is reached, while the second network still gets 200. A forged `X-Forwarded-For` from the first network doesn't escape the limit. IPv6 is checked too if the host serves it (RF-6). HC-4 is shown from the host's documentation, plus a request to any alternate hostname the host gives, which must not reach the app.
 - The database is a dedicated Neon free-tier database on PostgreSQL 15:
   - the connection string carries the verification parameters (certificate chain and hostname), and a connection without encryption is refused;
