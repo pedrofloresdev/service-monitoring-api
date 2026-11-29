@@ -31,6 +31,24 @@ Polling from inside the limited container (an earlier attempt) ran `python` in t
 | `X-Forwarded-For` shape | `client, Cloudflare edge, Render internal`: 3 entries on 15 of 15 requests (GET and POST); the third from the right was always the probing machine's public address. A forged header and a second header line only add entries on the left. So hops = 3 (spec amendment 1). |
 | HC-4 | the hostname resolves only to Cloudflare addresses (`216.24.57.x`, via `*.cdn.cloudflare.net`) |
 | IPv6 | no AAAA record for the service hostname; IPv6 not served (and the probing network has none) |
+| Second network (mobile data) | `172.59.185.91, 104.23.209.32, 10.29.119.147`: again 3 entries, the client third from the right |
+| HC-5 (stop-first) | **no stop-first order exists.** Image changed while suspended, then Resume: the old deploy (tag 37) came back. Manual deploy while suspended: Render resumed the old version first, then deployed tag 38 start-first. Resolved by 003d amendment 1 (D3). |
+| Region, card | Virginia (US East). Owner to confirm the card question at go-live (HC-10). |
+| Wake after 17 minutes idle (echo image) | first request 13.3 s (200, held by Render, no error page); the next one 0.14 s. With the app's measured start-up (about 23 s at 0.1 CPU against Neon), a total of about 35 to 40 s is expected (RF-20: 60 s). |
+| Resume after suspend | first request 12.2 s |
+
+### Verified on Neon (T2, 2026-11-29, scratch project, aws-us-east-1)
+
+| Check | Result |
+|---|---|
+| Version, time zone | PostgreSQL 15.20; `timezone` GMT (UTC) |
+| Endpoint | direct (no `-pooler`), host `ep-…c-15.us-east-1.aws.neon.tech` |
+| TLS | `verify-full` with `sslrootcert=/etc/ssl/certs/ca-certificates.crt` connects; an unrelated CA file, `sslrootcert=system` and `sslmode=disable` are all refused. The compute's `pg_stat_ssl` shows no TLS because TLS ends at Neon's proxy. |
+| 003d lock connection | startup `options` (`-c tcp_keepalives_*`) accepted; `pg_try_advisory_lock` and the heartbeat query work |
+| Full start-up of the demo against Neon, 0.1 CPU, first start with all migrations | `/health` 200 after 23.2 s |
+| Holder killed with SIGKILL | lock free at once |
+| Holder's network silently dropped (iptables) | app exited after 5 s (heartbeat), but **Neon kept the lock for more than 21 minutes** (the session sat idle on the compute). With `idle_session_timeout=30s` on the lock connection, the lock was free 26 s after the drop. This led to 003d amendment 1, RF-6a. |
+| Free limits | see §5 (owner to confirm in the console at go-live) |
 
 ### Desk research (official docs, 2026; verified on the real services in T1 and T2)
 
@@ -56,7 +74,7 @@ Polling from inside the limited container (an earlier attempt) ran `python` in t
   - no overage billing: writes fail at the storage cap;
   - supported versions include 15 (15.15 in December 2025).
 
-**Consequence:** no free host found is stop-first out of the box, which HC-5 requires. On a start-first host, a deploy deadlocks with the demo lock. The new instance waits for the lock before it serves, the old one is stopped only once the new one is healthy, and so every deploy fails after the lock wait. The plan therefore makes the deploy **stop-first by procedure**: suspend the service, point it at the new image, resume (§3.1). T1 must confirm this works on Render's free tier before anything else is built on it.
+**Consequence:** no free host found is stop-first, which the original HC-5 required. On a start-first host, a deploy deadlocks with the demo lock. The new instance waits for the lock before it serves anything, while the old one is stopped only once the new one is healthy. T1 confirmed this on Render, and spec 003d amendment 1 resolves it with a waiting responder (D3).
 
 ## 1. Decisions
 
@@ -64,12 +82,12 @@ Polling from inside the limited container (an earlier attempt) ran `python` in t
 |---|---|---|---|
 | D1 | **Host: Render**, free web service, image-backed (OQ-1). HC-3 holds with a fixed 3-proxy chain (Cloudflare, Render load balancer, Render internal proxy), so hops = 3 (spec amendment 1). | Koyeb (blue-green with no way to suspend in between; a snapshot wake freezes the process, so every wake becomes a lock-heartbeat exit and restart); Fly.io and Cloud Run (fail HC-10). | Render meets HC-1 to HC-4 and HC-6 to HC-10 by its docs, and HC-5 by the suspend procedure (D3). It stops and restarts the process on spin-down, so every wake is a clean start (RF-21). |
 | D2 | **The deploy workflow builds the image and pushes it to GitHub Container Registry (public, tagged with the commit SHA). Render runs that image.** | Render builds from the repository on each deploy. | With stop-first, Render's build (several minutes on free) would happen during the downtime. A prebuilt image limits the downtime to pull plus start (RF-15: "about one start-up"). An immutable tag per commit also makes a rollback exact (RF-16). |
-| D3 | **Stop-first by procedure:** suspend, wait until suspended, set the image, resume, then wait for live and healthy. All of this runs in the deploy workflow through Render's API. | Accept start-first. | Under start-first every deploy fails (see §0). 003d RF-10 already names stop-first as the requirement for such platforms. |
+| D3 | **Start-first handover (spec 003d amendment 1):** the release job triggers a Render deploy of the new image. Render starts the new instance, whose waiting responder answers `/health` while it waits for the demo lock. Render then stops the old instance, which releases the lock as it stops, and the new one takes over. | Stop-first by suspend, set image, resume (T1: a deploy on a suspended service resumes the old version first, and resuming after an image change restarts the old deploy, so no stop-first order exists on Render's free tier). | Render is start-first with no stop-first option (T1). 003d's waiting responder makes that safe without suspending. Only one process ever holds the lock, and the switch costs one start-up of 503s. |
 | D4 | **The deploy trigger is a separate workflow** (`deploy.yml`) on `workflow_run` of `CI`, plus `workflow_dispatch` for the owner. | A deploy job inside `ci.yml`. | A separate workflow can't be confused with a required check (RF-14), and its permissions and secrets are isolated from PR runs. `workflow_run` fires only after the whole CI run has finished. |
 | D5 | **Gate logic lives in pure, tested functions** in `tools/deploy_rules.py`. A thin CLI, `tools/render_deploy.py`, calls Render's API with `httpx` (already a dependency). | Inline shell in YAML. | Constitution principle 4 (logic tested first) and strict typing (principle 8). Shell in YAML can't be unit-tested. |
 | D6 | **Database:** Neon free, AWS region close to the owner (UTC-6), so us-east-1 (N. Virginia), with Render's `virginia` region. PostgreSQL 15, direct endpoint, compute fixed at 0.25 CU. | The pooled endpoint; autoscaling up to 2 CU. | The direct endpoint is required by RF-9. A fixed 0.25 CU stretches the 100 CU-hours to 400 awake hours a month (RNF-1). The region is listed in Approvals needed for the owner to confirm. |
 | D7 | **RF-8 through the connection string alone:** `?sslmode=verify-full&sslrootcert=/etc/ssl/certs/ca-certificates.crt&channel_binding=require`. | `sslrootcert=system` (doesn't work with the bundled OpenSSL, see §0); a code change. | Both the app's engine and the demo lock's own connection pass the URL's query parameters through to libpq: SQLAlchemy does, and so does 003d's `connect_kwargs`, which copies `url.query`. No code change is needed. |
-| D8 | **Non-secret settings in `render.yaml`.** `DATABASE_URL` is declared `sync: false`, so its value is entered once in Render's dashboard. Blueprint auto-sync is turned off. | Auto-sync on. | An auto-synced Blueprint change would redeploy outside the CI gate, and start-first. With it off, a `render.yaml` change is applied by the owner with the documented suspend, sync, resume procedure (RF-12, RF-14). |
+| D8 | **Non-secret settings in `render.yaml`.** `DATABASE_URL` is declared `sync: false`, so its value is entered once in Render's dashboard. Blueprint auto-sync is turned off. | Auto-sync on. | An auto-synced Blueprint change would redeploy on push, before CI has passed. With it off, the owner syncs a `render.yaml` change manually after its merge has passed CI. The resulting deploy is a normal start-first handover (RF-12, RF-14). |
 | D9 | **Live checks are scripted** in `tools/live_checks.py` (smoke, latency, wake, rate limit). | Manual `curl`. | The checks are repeatable, the evidence is exact for `validation.md`, and the logic is testable with a mock transport. |
 | D10 | **The README link and figures go in a second, docs-only PR** after the go-live checks (RF-23). The implementation PR adds the README section with a placeholder notice, without the link. | One PR. | The spec requires it. The figures come from the live demo. |
 
@@ -78,15 +96,15 @@ Polling from inside the limited container (an earlier attempt) ran `python` in t
 | File | New or changed | Responsibility | RF |
 |---|---|---|---|
 | `tools/deploy_rules.py` | new | Pure functions: the deploy gate decision, the latest-head check, the rollback rule (migration file sets), and Render deploy status classification. | RF-13, RF-14, RF-16 |
-| `tools/render_deploy.py` | new | CLI used by the workflow. Subcommands: `deploy <sha>` runs the stop-first sequence (§3.1) and waits up to 10 minutes for live and healthy; `status` prints the live image. Timeouts come from environment variables with defaults (principle 3). Its errors never print the API key or URLs with credentials. | RF-13 to RF-17 |
+| `tools/render_deploy.py` | new | CLI used by the workflow. Subcommands: `deploy <sha>` triggers a deploy of the commit's image (§3.1) and waits up to 10 minutes for live and healthy; `status` prints the live image. Timeouts come from environment variables with defaults (principle 3). Its errors never print the API key or URLs with credentials. | RF-13 to RF-17 |
 | `tools/live_checks.py` | new | CLI. `smoke` (RNF-5); `latency` (RNF-2: one warm-up, then 20 sequential requests, p95); `wake` (RNF-3: time from the first request to `/health` 200); `ratelimit` (RF-6: requests until 429, prints `Retry-After`, with an optional forged `X-Forwarded-For`); `seeds` (RF-5: status without a redirect, plus `robots.txt` for `*` and the check user agent). | RF-5, RF-6, RF-20, RNF-2, RNF-3, RNF-5 |
 | `tests/test_deploy_rules.py`, `tests/test_render_deploy.py`, `tests/test_live_checks.py` | new | Unit tests, with `httpx.MockTransport` for the API calls. No network access. | all of the above |
 | `.github/workflows/deploy.yml` | new | Gate, then build and push the image, then release through the `demo` environment (§3.1). Actions pinned by SHA, as in `ci.yml`. | RF-11, RF-13 to RF-16 |
 | `render.yaml` | new | Blueprint: one web service, `runtime: image`, `plan: free`, `region: virginia`, `healthCheckPath: /health`, `numInstances: 1`. Non-secret environment: `DEMO_MODE=true`, `DEMO_TRUSTED_PROXY_HOPS=3`, `WEB_CONCURRENCY=1`, `DEMO_SEED_SERVICES` (owner-confirmed list), `DATABASE_URL` `sync: false`. | RF-3, RF-4, RF-12, RF-17 |
 | `Dockerfile` | unchanged | Render ignores `HEALTHCHECK` and uses `healthCheckPath`. The start command and `PORT` handling are already right (003d). | RF-3 |
-| `docs/deployment.md` | new | Maintainer docs (RF-24), section by section as the spec lists them. Also: the Render and Neon dashboard-only settings with their values, the GitHub environment and secret names, the suspend, sync, resume procedure for `render.yaml` changes, and the manual deploy and rollback runs of `deploy.yml`. | RF-12, RF-18, RF-24 |
+| `docs/deployment.md` | new | Maintainer docs (RF-24), section by section as the spec lists them. Also: the Render and Neon dashboard-only settings with their values, the GitHub environment and secret names, the manual Blueprint sync after a merge that changes `render.yaml`, and the manual deploy and rollback runs of `deploy.yml`. | RF-12, RF-18, RF-24 |
 | `README.md` | changed | New "Live demo" section (RF-22). The URL and wake figure are filled in by the second PR (D10). The "Running a public demo" section points to `docs/deployment.md`. | RF-22, RF-23 |
-| `docs/architecture.md` | changed | New §12 "Public demo deployment (spec 004)": the deploy pipeline diagram, the stop-first procedure and why, and the TLS parameters. Trade-offs in §13 (renumbered): sleeping, the downtime per deploy, seed retirement. | RF-24 |
+| `docs/architecture.md` | changed | New §12 "Public demo deployment (spec 004)": the deploy pipeline diagram, the start-first handover through 003d's waiting responder, and the TLS parameters. Trade-offs in §13 (renumbered): sleeping, the downtime per deploy, seed retirement. | RF-24 |
 | `docs/constitution.md` | changed | Adds the principle 5 exception to "Approved exceptions" (spec 004, 2026-11-29), worded as in the spec. | exception |
 | `docs/SPEC.md` | changed | Scope line for 004. | |
 | `.env.example` | changed | A commented example of the Neon URL form with the TLS parameters, with placeholders only. | RF-8, RF-11 |
@@ -122,14 +140,15 @@ job release (needs build; environment "demo", restricted to master;
              secret RENDER_API_KEY, variable RENDER_SERVICE_ID):
   re-check that sha is still the master head (automatic runs only)  # RF-13: no downgrade
   python -m tools.render_deploy deploy <sha>:
-    suspend; poll until suspended (timeout 2 min)
-    set the service image to ghcr.io/...:<sha>
-    resume; poll the deploy until "live" or failed (timeout 10 min from the start)
+    POST /v1/services/{id}/deploys {imageUrl: ghcr.io/...:<sha>}
+      # Render starts the new instance; its waiting responder (003d RF-5a) answers /health,
+      # Render stops the old one, the lock passes over, the new one migrates and serves
+    poll the deploy until "live" or failed (timeout 10 min from the start)
     poll https://<service>.onrender.com/health until 200 (within the same 10 minutes)
     on a timeout or failure: exit 1 with the stage name   # visible in Actions and Render (RF-16)
 ```
 
-T1 confirms the exact order: whether setting the image while suspended and then resuming starts the new image, or whether a deploy has to be triggered after resuming. In both cases, the invariant that the old instance is stopped before the new one starts must hold. If no order keeps it, T1 stops the plan (spec OQ-1).
+A failed new instance never takes over: Render cancels the deploy after 15 minutes of failed health checks and keeps the old instance. With the waiting responder, a new instance that can't get the lock passes the health check while it waits and then exits. Render then sees it unhealthy and restarts it, and the old one keeps serving until the deploy is cancelled. Either way the failure is visible in the deploy history (RF-16).
 
 ### 3.2 Pure rules (`tools/deploy_rules.py`, tests first)
 
@@ -167,7 +186,7 @@ classify_deploy(status: str) -> "pending" | "live" | "failed"
 7. **30-minute run:** with test traffic (`live_checks smoke` every 2 minutes), the Render events show no restart (RF-9).
 8. **Wake, three times:** idle more than 15 minutes, confirm the instance stopped (Render events) and Neon suspended (Neon console, read-only), then `live_checks wake`. Once more across 00:00 UTC for a wake with a reset due (RNF-3, RF-20, RF-21).
 9. **Rollback:** `deploy.yml` manual rollback to the previous healthy commit, then `smoke`, then redeploy the head (RF-16, HC-8).
-10. **Disruptive check (owner's OK at the time):** in Render's dashboard, set `DEMO_RATE_GENERAL_LIMIT=abc` with suspend, change, resume. Observe:
+10. **Disruptive check (owner's OK at the time):** in Render's dashboard, set `DEMO_RATE_GENERAL_LIMIT=abc`, which redeploys. Observe:
     - the start refused with exit status 1;
     - restarts with backoff in Render's events;
     - the deploy marked failed.
@@ -208,7 +227,7 @@ If use approaches the Neon compute limit, the demo becomes unavailable until the
 
 - **Automated, tests first (principle 4):**
   - `deploy_rules`: every gate reason, a re-run counting as passing, superseded commits, forks, PR events, the rollback rule with added, removed and equal migration files, and unknown deploy statuses.
-  - `render_deploy`: the call order is suspend, then image, then resume or deploy, with poll timeouts. A failed deploy exits with the stage name. Errors contain no key (asserted), and an HTTP error from the API is reported without its headers.
+  - `render_deploy`: one deploy call with the commit's image, then polling with timeouts. A failed deploy exits with the stage name. Errors contain no key (asserted), and an HTTP error from the API is reported without its headers.
   - `live_checks`: the p95 computation, the wake timer with a fake clock, the rate-limit loop stopping at 429, and seed checks (redirect, robots rules for `*` and for the agent).
   - All of these use `httpx.MockTransport`. Coverage stays above the floor, and mypy strict covers `tools/`.
 - **Workflow:** `deploy.yml` is checked against the real repository:
@@ -224,7 +243,7 @@ If use approaches the Neon compute limit, the demo becomes unavailable until the
    - HC-2 to HC-5, HC-7 to HC-10;
    - the `X-Forwarded-For` shape: a fixed chain, its length and the client's position;
    - IPv6;
-   - the suspend, image, resume order;
+   - whether a stop-first order exists (it doesn't: see §0);
    - the wake behavior;
    - the request timeout while waking.
    - **Stop point if HC-5 or HC-3 fails.**
@@ -237,7 +256,7 @@ If use approaches the Neon compute limit, the demo becomes unavailable until the
 3. T3: `deploy_rules` (tests first).
 4. T4: `render_deploy` (tests first).
 5. T5: `live_checks` (tests first).
-6. T6: `deploy.yml` and `render.yaml`, plus GitHub environment setup.
+6. T6: `deploy.yml` and `render.yaml`, plus GitHub environment setup. Before it: 003d amendment 1 (spec 003d tasks T11 to T13), because deploys depend on the waiting responder.
 7. T7: docs (deployment, architecture, constitution, README section without the link, `.env.example`, SPEC.md).
 8. T8: PR, CI, merge, first deploy and go-live checks 1 to 9.
 9. T9: disruptive check, credential search, RNF-1 recheck, the second README PR, `validation.md`.
@@ -270,7 +289,7 @@ No new dependency and no schema or migration change.
 | RF-11 | secrets only in Render and the GitHub environment, go-live step 11 |
 | RF-12 | `render.yaml`, D8, `docs/deployment.md` |
 | RF-13, RF-14 | `deploy.yml` gate, `deploy_rules`, workflow checks (§6) |
-| RF-15 | D3 stop-first procedure, T1 |
+| RF-15 | D3 start-first handover (003d RF-5a), T1, go-live deploys |
 | RF-16 | `render_deploy` failure exit, `rollback_allowed`, go-live steps 9 and 10 |
 | RF-17, RF-18 | `healthCheckPath`, Render's 15-minute deploy window (well above 180 s), T1 |
 | RF-19 | go-live step 10 (exit status 1, restart with backoff) |
@@ -285,7 +304,7 @@ No new dependency and no schema or migration change.
 
 ## 10. Risks and stop points
 
-- **HC-5 can't be met** (Render doesn't allow the suspend, image, resume order on the free tier). The plan stops in T1 and goes back to the owner. The fallback options are an always-on paid instance (outside the spec) or a different host.
+- **The handover takes longer than the lock wait** (Render stops the old instance late). The new start fails, Render restarts it, and the old one keeps serving. If this repeats, the owner raises `DEMO_LOCK_WAIT_SECONDS` (a spec 004 RF-4 amendment, since it is a demo tunable). The first real deploys in T8 measure the handover time.
 - **Render's proxy chain changes length after go-live.** Measured in T1 as 3 entries (spec amendment 1). A shorter chain makes the counted entry forgeable, and a longer one gives every visitor one shared address. The re-check rule in RF-24 covers it, and `docs/deployment.md` describes the probe.
 - **Neon keeps a dead session's lock longer than the 60 s lock wait** through its proxy. T2 stops. Options are raising `DEMO_LOCK_WAIT_SECONDS` (still a default change, so it needs a spec amendment) or accepting a slower restart.
 - **Wake time:** the measured start-up is about 24 s on 0.1 CPU with a warm local database. Render's container start and Neon's cold start add to that, and T1 and step 8 measure the total against RF-20's 60 s.

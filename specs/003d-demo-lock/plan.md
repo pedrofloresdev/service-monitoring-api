@@ -324,3 +324,101 @@ No new dependency, no migration, no file deletion, no `docker-compose.yml` chang
 | RNF-5 | §12 |
 | RNF-6 | §7.2 injected clock, §10 |
 | RNF-7 | §10 (existing gates) |
+
+## 14. Amendment 1 (2026-11-29): waiting responder and idle session timeout
+
+Spec: [spec.md](spec.md), "Amendment 1", RF-5a and RF-6a. Measured facts: spec 004 plan §0 (Render T1, Neon T2).
+
+### 14.1 Files
+
+| File | Change | RF |
+|---|---|---|
+| `app/services/waiting_responder.py` | new | RF-5a |
+| `app/serve.py` | `_demo` starts the responder before `acquire`; `_serve` stops it just before `run_server`; every early return stops it. `main` takes an injectable `responder` factory for tests. | RF-4, RF-5a |
+| `app/services/demo_lock_rules.py` | `idle_session_timeout_ms(heartbeat)` returns `3 × heartbeat × 1000`. `connect_kwargs(database_url, keepalive_k, heartbeat)` adds `-c idle_session_timeout=<ms>` to the lock options. | RF-6a |
+| `app/services/demo_lock.py` | passes `config.heartbeat` to `connect_kwargs` | RF-6a |
+| `tests/test_waiting_responder.py` (new), `tests/test_serve.py`, `tests/test_demo_lock_rules.py`, `tests/test_demo_lock.py`, `tests/postgres/test_demo_lock*.py` | tests first | RF-5a, RF-6a |
+| `docs/architecture.md` §8, README "Running a public demo" | RF-10 additions | RF-10 |
+
+No new dependency: the responder uses the standard library (`http.server`). No setting, schema or API change.
+
+### 14.2 Waiting responder (`app/services/waiting_responder.py`)
+
+```
+STARTING_BODY = {"status": "starting"}
+WAIT_BODY = {"detail": "Demo is starting. Retry in a few seconds."}
+RETRY_AFTER = "5"
+
+def answer(method: str, path: str) -> tuple[int, dict[str, str], bytes]:   # pure
+    if path == "/health" and method in ("GET", "HEAD"): 200, json(STARTING_BODY)
+    else: 503, {"Retry-After": "5"}, json(WAIT_BODY)
+    # HEAD gets headers only; Content-Type application/json, Content-Length set
+
+class WaitingResponder:
+    start(host, port) -> None
+        # ThreadingHTTPServer subclass with daemon_threads = True and allow_reuse_address = True,
+        # serve_forever in a daemon thread; the handler calls answer() for every method,
+        # never reads the body, and overrides log_message to log nothing
+        # an OSError while binding is raised as ResponderError("Demo mode could not listen on port <port>: <reason>")
+    stop() -> None      # shutdown(), server_close(), join; idempotent; port free on return
+```
+
+- **Decision:** a standard-library server in a thread. The discarded alternative was starting uvicorn early with a "starting" app. That would mean either two uvicorn runs in one process, or starting the real app before the lock, which 003d forbids: no seeding or jobs before the lock, and uvicorn's signal handling would interfere (plan §1 facts).
+- **Decision:** `allow_reuse_address`, so the server can bind the port immediately after the responder releases it (no `TIME_WAIT` refusal).
+- A stop signal: the start command's handler sets `stop`. The lock wait returns, and `_demo` stops the responder in its `finally` and exits 0, within about one second (RF-5). Daemon threads never block the exit.
+
+### 14.3 Start command
+
+```
+_demo(...):
+    ... RF-3, settings, PostgreSQL checks (unchanged)
+    responder = make_responder()
+    try: responder.start(HOST, port)
+    except ResponderError as exc: log exc; return 1
+    try:
+        lock = acquire(...)              # waits; the responder answers /health meanwhile
+        ... (unchanged) heartbeat
+        return _migrate_then_serve(..., before_serve=responder.stop)
+    finally:
+        responder.stop()                 # idempotent: covers refusals, stop signals, failures
+
+_serve(options, lock, run_server, before_serve):
+    restore signal handling; mark_started_by_serve()
+    before_serve()                       # release the port just before uvicorn binds it
+    run_server(...)
+```
+
+With demo mode off, `_migrate_then_serve` is called with no responder (RF-8 unchanged).
+
+### 14.4 Idle session timeout
+
+`connect_kwargs` adds `idle_session_timeout` in milliseconds, three heartbeat intervals, next to the keepalive options. The lock's own options still take precedence over the URL's (R14). On PostgreSQL 13 or older, the server rejects the unknown setting with an error that isn't in `_UNREACHABLE_MARKERS`, so it is already classified as permanent and refused at once (RF-5). That needs no change, only a test.
+
+### 14.5 Tests (written first)
+
+- `test_waiting_responder.py`:
+  - `answer` for GET and HEAD `/health`, for another path, and for POST `/health`;
+  - a real responder on an ephemeral port: GET `/health` 200 JSON, `/api/v1/status` 503 with `Retry-After: 5`, HEAD with no body;
+  - `stop()` frees the port so a plain socket can bind it;
+  - binding a port in use raises `ResponderError` with the exact message;
+  - nothing is logged per request.
+- `test_serve.py`:
+  - the responder starts before `acquire` and stops before `run_server` (order recorded by fakes);
+  - it is stopped on a lock refusal, a stop signal during the wait, a migration failure and a stop during migrations;
+  - a port in use refuses with exit status 1;
+  - demo mode off never creates one.
+- `test_demo_lock_rules.py`: `idle_session_timeout_ms(10) == 30000`, and the option is present in `connect_kwargs`, after the URL's own options.
+- `tests/postgres` (RF-6a, needs `TEST_POSTGRES_URL`):
+  - `SHOW idle_session_timeout` on the lock connection equals three heartbeats;
+  - a lock connection with `heartbeat = 1` that runs no heartbeat (simulating a silent holder) loses the lock: a second connection acquires it within 3 s plus a margin;
+  - mutation check: without the option, the second connection doesn't get it in that time.
+- **Manual, on the Neon scratch project:** repeat the iptables drop from spec 004 T2 with the real start command. The lock is free within about 30 s.
+
+### 14.6 RF coverage
+
+| Req | Covered by |
+|---|---|
+| RF-4 (new order) | `test_serve.py` order tests |
+| RF-5a | `test_waiting_responder.py`, `test_serve.py`; on Render, spec 004 T8 (first deploys) |
+| RF-6a | `test_demo_lock_rules.py`, the postgres test, the Neon manual check |
+| RF-10 additions | docs task |
