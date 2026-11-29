@@ -26,7 +26,8 @@ Principle 5 says nothing is configured by hand in a database console. Some Neon 
 - the one-time setup: the project, region, PostgreSQL version, database role and the direct (non-pooled) connection endpoint;
 - changing the database password (RF-24);
 - restoring an archived project;
-- read-only inspection.
+- read-only inspection;
+- recreating the demo database **before go-live only** (before the README link is published), for example if a seed fails RF-5 after the first deploy. A seed that left the list can't be removed afterwards (see Edge cases).
 
 Every setting, and every later setting change, is written down in the maintainer docs (RF-24), so the setup can be recreated. The schema and the data still change only through the project's migrations and the API (RF-10). The exception goes into the constitution's "Approved exceptions" list with this spec.
 
@@ -63,7 +64,7 @@ The plan chooses an API host that meets all of the following on its free tier, v
 - **HC-4:** the app is reachable only through that proxy, with no second public address that bypasses it.
 - **HC-5:** a deploy stops the old instance before starting the new one.
 - **HC-6:** it has a configurable health check path with a start-up grace of at least the value in RF-18, preferably set from the repository file (HC-9).
-- **HC-7:** it restarts an exited or unhealthy instance automatically, with backoff.
+- **HC-7:** it restarts an exited or unhealthy instance automatically, with backoff, and its logs or events show each restart.
 - **HC-8:** a deploy can be triggered from CI, its own deploy-on-push can be turned off, and it keeps a deploy history with a way to redeploy an earlier version.
 - **HC-9:** it reads at least the build, start and health check settings from a file in the repository.
 - **HC-10:** it never bills without an explicit upgrade by the owner. A payment method on file is acceptable only on that condition.
@@ -81,7 +82,7 @@ The plan chooses an API host that meets all of the following on its free tier, v
   - a seed list of 2 to 5 services, confirmed by the owner before going live.
 
   This is a deployment rule inside 003a's allowed range of 1 to 20 seeds, not a new application limit.
-- **RF-5:** Every seeded service SHALL pass these checks at go-live:
+- **RF-5:** Before the first deploy, every seed's URL SHALL answer its expected status code without a redirect when requested by the owner, and its `robots.txt` SHALL be checked as below. Every seeded service SHALL then pass these checks at go-live:
   - its first 3 stored checks on the live demo are UP, which means its expected status code without a redirect;
   - its `robots.txt` doesn't disallow `/`, either for all user agents (`*`) or for the user agent the checks send.
 
@@ -92,7 +93,7 @@ The plan chooses an API host that meets all of the following on its free tier, v
 - **RF-7:** THE SYSTEM SHALL store the live demo's data in a database on Neon's free tier, dedicated to the demo and empty before the first deploy. It SHALL run PostgreSQL 15, the major version of CI's PostgreSQL checks. If either version changes, this spec is amended.
 - **RF-8:** THE SYSTEM SHALL connect to the database only over an encrypted connection that verifies both the server's certificate chain and its hostname. This applies to every connection, including the demo lock's own connection (spec 003d). It SHALL be achieved through parameters in the database connection string alone. Their names (not secret) are listed in the maintainer docs, and they are checked at go-live and after every credential change (RF-24). If full verification needs a certificate file, a library change or a code change, the plan stops and raises it with the owner. A connection attempt without encryption is refused, by the client settings or by the database.
 - **RF-9:** THE SYSTEM SHALL use the database's direct connection endpoint, not a connection pooler that shares sessions between clients, because the demo lock (spec 003d) is a session lock. Verification: the host logs show no restart for 30 minutes while the owner's test traffic keeps the demo awake. Test traffic during the go-live checks isn't an operational keep-awake ping. If the database closes a connection from its side, for example during maintenance, the process exits and restarts (spec 003d, RF-19). That is accepted in operation. During the check, one such restart allows one repeat of the 30 minutes, and a second restart fails the check.
-- **RF-10:** Schema changes SHALL reach the live database only through the project's migrations, run by the start command at startup. Data changes happen only through the API. Nothing else is changed by hand in a database console, except the one-time setup in the exception above.
+- **RF-10:** Schema changes SHALL reach the live database only through the project's migrations, run by the start command at startup. Data changes happen only through the API. Nothing else is changed by hand in a database console, except the Neon account operations in the exception above.
 
 ### Credentials and configuration
 - **RF-11:** THE SYSTEM SHALL keep every credential only in the host's secret settings or in a CI secret. A credential SHALL NOT appear in the repository or its history, the README, CI logs, host build logs, or application logs.
@@ -100,9 +101,9 @@ The plan chooses an API host that meets all of the following on its free tier, v
 
 ### Deploys
 - **RF-13:** WHEN a `master` commit becomes a passing commit while it is still the head of `master`, THE SYSTEM SHALL deploy it to the live demo without manual steps. A commit that is no longer the head when its run passes, such as a late green re-run of an older commit, is never deployed automatically, so the demo can't be downgraded. An intermediate commit may be skipped when a newer one passes first. Every merge deploys, including docs-only merges, with their brief downtime (RF-15).
-- **RF-14:** THE SYSTEM SHALL NOT deploy automatically a commit that isn't a passing commit. The deploy trigger is defined in a workflow file in the repository. It runs only after the required checks pass, and it is not itself a required check. The host's own deploy-on-push is turned off (HC-8), and that setting is recorded in the maintainer docs. A pull request, a fork or a branch other than `master` can never trigger a deploy or read the deploy credential. The owner MAY manually deploy the current `master` head (this is how the first deploy happens), redeploy, or roll back under RF-16.
+- **RF-14:** THE SYSTEM SHALL NOT deploy automatically a commit that isn't a passing commit. The deploy trigger is defined in a workflow file in the repository. It runs only after the required checks pass, and it is not itself a required check. The host's own deploy-on-push is turned off (HC-8), and that setting is recorded in the maintainer docs. A pull request, a fork or a branch other than `master` can never trigger a deploy or read the deploy credential. The owner MAY manually deploy the current `master` head if it is a passing commit (this is how the first deploy happens), redeploy the live commit, or roll back under RF-16. A manual deploy never puts a commit that isn't a passing commit on the demo. If the head's run fails, the demo keeps the last commit deployed, even if an intermediate passing commit was skipped, until a fixing PR passes.
 - **RF-15:** WHILE a deploy replaces the running version, THE SYSTEM SHALL stop the old instance before starting the new one (HC-5), so at most one instance ever runs demo mode. The demo is unavailable for about one start-up during each deploy. That is accepted.
-- **RF-16:** IF a deploy failure occurs (see Definitions), THEN it SHALL be visible to the owner in the host's deploy history or logs. The demo stays unavailable until the owner rolls back or a fixing PR is deployed. A rollback is allowed only to a commit that was a passing commit and has the same set of migration files as the live commit, checked from the git history. Otherwise the fix goes forward through a PR.
+- **RF-16:** IF a deploy failure occurs (see Definitions), THEN it SHALL be visible to the owner in the host's deploy history or logs. The demo stays unavailable until the owner rolls back or a fixing PR is deployed. A rollback goes to the **last healthy commit**: the last commit that answered `GET /health` with 200 on the demo. It is allowed only if the failing commit adds no migration file compared with it, checked from the git history. Otherwise the new schema may already be applied, so the fix goes forward through a PR.
 
 ### Health and restarts
 - **RF-17:** THE SYSTEM SHALL use `GET /health` as the host's health check. An instance that fails it is restarted automatically, using the host's probe settings, which are recorded in the maintainer docs.
@@ -178,7 +179,7 @@ All of these are accepted behavior. The ones that need action are covered by the
 
 ## Completion criteria
 
-Go-live checks run on the live demo before the README link is published (RF-23). The first deploy is a manual deploy of the current `master` head by the owner (RF-14). The one disruptive check, a deliberately failing deploy, runs once with the owner's explicit OK at the time, and is repeated only when RF-24 says so. Items that can only be checked after the merge are marked NOT YET VERIFIABLE in `validation.md` until done. The spec becomes "implemented" only when all of them are done, and each disruptive check is recorded there with its date and the owner's OK.
+Go-live checks run on the live demo before the README link is published (RF-23). The first deploy is a manual deploy of the current `master` head, a passing commit, by the owner (RF-14). The one disruptive check, a deliberately failing deploy, runs once with the owner's explicit OK at the time, and is repeated only when RF-24 says so. Its invalid setting is applied in the host's dashboard, never committed to the repository, so no deliberately broken commit enters `master`. The missed-reset wake measurement (RNF-3) needs the demo asleep across a reset slot, so it can be taken only once per day. Items that can only be checked after the merge are marked NOT YET VERIFIABLE in `validation.md` until done. The spec becomes "implemented" only when all of them are done, and each disruptive check is recorded there with its date and the owner's OK.
 
 - The live demo answers at the host's free HTTPS subdomain with demo mode on, the code defaults, hops = 1 and the confirmed seeds, each passing RF-5. `curl` accepts the certificate, and plain HTTP serves no API response (RF-1 to RF-5).
 - From one network, the general rate limit is reached, while the second network still gets 200. A forged `X-Forwarded-For` from the first network doesn't escape the limit. IPv6 is checked too if the host serves it (RF-6). HC-4 is shown from the host's documentation, plus a request to any alternate hostname the host gives, which must not reach the app.
@@ -192,6 +193,7 @@ Go-live checks run on the live demo before the README link is published (RF-23).
   - the failure is visible in the host's history or logs;
   - the host restarts the process automatically with backoff;
   - restoring the setting brings the demo back. No migration is involved, and the database is untouched (RF-16, RF-19).
+- A rollback through the host's history works: the owner rolls the healthy demo back to the previous healthy commit (one with the same migration files), checks RNF-5, then redeploys the head (RF-16, HC-8).
 - The health check uses `/health` with a grace of at least 180 s (RF-17, RF-18).
 - A request to a sleeping demo wakes it. `/health` answers within 60 s in a normal wake, and within 120 s in a wake with a missed reset, which runs at wake (RF-20, RF-21).
 - The README section and the maintainer docs are complete (RF-22 to RF-24), and the constitution lists the principle 5 exception.
