@@ -1,0 +1,37 @@
+# Render Blueprint for the public demo (spec 004, plan §2 and §4).
+# Blueprint auto-sync is OFF: after a merge that changes this file, the owner syncs it by hand
+# (docs/deployment.md). Deploys come only from .github/workflows/deploy.yml.
+services:
+  - type: web
+    name: service-monitoring-api-demo
+    runtime: image
+    image:
+      # The deploy workflow pushes <sha> and latest; each deploy pins the commit's <sha>.
+      url: ghcr.io/pedrofloresdev/service-monitoring-api:latest
+    plan: free
+    region: virginia
+    numInstances: 1
+    healthCheckPath: /health
+    autoDeploy: false
+    envVars:
+      - key: DEMO_MODE
+        value: "true"
+      # Spec 004 amendment 1: the client is the 3rd X-Forwarded-For entry from the right
+      # (Cloudflare, Render load balancer, Render internal proxy), measured in T1.
+      - key: DEMO_TRUSTED_PROXY_HOPS
+        value: "3"
+      # Set explicitly, so a platform default can never break spec 003d's single process.
+      - key: WEB_CONCURRENCY
+        value: "1"
+      # Owner-confirmed seeds (spec 004 RF-4, RF-5; checked with `python -m tools.live_checks seeds`).
+      - key: DEMO_SEED_SERVICES
+        value: >-
+          [{"name": "Example", "url": "https://example.com/"},
+          {"name": "Python", "url": "https://www.python.org/"},
+          {"name": "IANA", "url": "https://www.iana.org/"},
+          {"name": "PostgreSQL", "url": "https://www.postgresql.org/"},
+          {"name": "FastAPI", "url": "https://fastapi.tiangolo.com/"}]
+      # Secret: entered once in Render's dashboard, never in this file (spec 004 RF-11).
+      # Format: docs/deployment.md (direct Neon endpoint, verify-full TLS parameters).
+      - key: DATABASE_URL
+        sync: false
