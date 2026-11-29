@@ -10,14 +10,17 @@ from app.api.v1 import PREFIX as V1_PREFIX
 from app.api.v1 import metrics, services, status
 from app.core import demo_settings, runtime
 from app.core.config import settings
-from app.core.demo_settings import load_demo_config, load_reset_config
+from app.core.demo_settings import load_demo_config, load_rate_config, load_reset_config
 from app.db.session import SessionLocal
-from app.services import demo_gate, demo_reset
+from app.services import demo_attribution, demo_gate, demo_reset, rate_limiter, rate_middleware
+from app.services.demo_attribution import Attribution
 from app.services.demo_gate import DemoWriteGateMiddleware, WriteGate
 from app.services.demo_reset import ResetCoordinator, load_last_completed_slot
 from app.services.demo_seeding import seed_at_startup, validate_seed_urls
+from app.services.rate_limiter import RateLimiter
+from app.services.rate_middleware import RateLimitMiddleware
 from app.services.url_safety import UnsafeDestinationError
-from app.workers.demo_jobs import start_demo_jobs, stop_demo_jobs
+from app.workers.demo_jobs import add_sweep_job, start_demo_jobs, stop_demo_jobs
 from app.workers.scheduler import start_scheduler, stop_scheduler
 
 logging.basicConfig(
@@ -52,6 +55,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         outcome = coordinator.check_due("startup", reconcile=False)
         start_scheduler(first_check_ids=sorted(set(seeded_ids) | set(outcome.first_check_ids)))
         start_demo_jobs(coordinator)
+        # Spec 003b: rate limits and the per-client cap, in memory, for this process only.
+        rate = demo_settings.rate_config = load_rate_config(config.global_cap)
+        limiter = rate_limiter.limiter = RateLimiter(rate)
+        store = demo_attribution.attribution = Attribution()
+        coordinator.on_committed.append(store.clear)  # a committed reset clears attribution
+        add_sweep_job(lambda: limiter.sweep(rate_middleware.clock()), rate.general_window)
         runtime.wrap_stop_signals()  # RF-13
     else:
         start_scheduler()
@@ -60,6 +69,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     stop_scheduler()
     demo_reset.coordinator = None
     demo_gate.gate = None
+    rate_limiter.limiter = None
+    demo_attribution.attribution = None
+    demo_settings.rate_config = None
 
 
 app = FastAPI(
@@ -80,8 +92,9 @@ async def unsafe_destination_handler(request: Request, exc: UnsafeDestinationErr
 
 
 # Spec 003c RF-7: holds writes during a demo reset; passes everything through otherwise.
-# Spec 003b adds its rate-limit middleware after this line, so it runs first.
 app.add_middleware(DemoWriteGateMiddleware)
+# Spec 003b RF-7: added last, so it is outermost and a 429 comes before everything else.
+app.add_middleware(RateLimitMiddleware)
 
 app.include_router(services.router, prefix=V1_PREFIX)
 app.include_router(metrics.router, prefix=V1_PREFIX)

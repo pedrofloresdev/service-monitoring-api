@@ -227,7 +227,15 @@ class TestDemoModeOn:
         assert harness.main() == 0
         assert harness.steps == ["settings", "lock", "heartbeat", "migrations", "server"]
         assert harness.server_calls == [
-            {"app": "app.main:app", "host": "0.0.0.0", "port": 8080, "workers": 1, "reload": False}
+            {
+                "app": "app.main:app",
+                "host": "0.0.0.0",
+                "port": 8080,
+                "workers": 1,
+                "reload": False,
+                "proxy_headers": False,  # spec 003b RF-2: the connection address is never rewritten
+                "access_log": False,  # spec 003b RF-2, RF-12: no client addresses in the server log
+            }
         ]
         config, url = harness.acquired_with[0]
         assert url == PG_URL and config.name == "service-monitoring-api-demo"

@@ -1,10 +1,11 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from app.db.models.services import Service
 from app.db.session import get_db
 from app.schemas.services import ServiceCreate, ServiceResponse, ServiceUpdate
 from app.services import service_writes
+from app.services.rate_middleware import STATE_KEY
 from app.workers.scheduler import schedule_service, unschedule_service
 
 NAME = "services"
@@ -13,9 +14,12 @@ router = APIRouter(prefix=PREFIX, tags=[NAME])
 
 
 @router.post("", response_model=ServiceResponse, status_code=status.HTTP_201_CREATED)
-def create_service(payload: ServiceCreate, db: Session = Depends(get_db)) -> Service:
+def create_service(
+    payload: ServiceCreate, request: Request, db: Session = Depends(get_db)
+) -> Service:
+    client = getattr(request.state, STATE_KEY, None)  # set by the rate-limit middleware (003b)
     try:
-        service = service_writes.create_service(db, payload)
+        service = service_writes.create_service(db, payload, client=client)
     except service_writes.DemoIntervalTooLow as exc:
         raise _interval(exc) from None
     except (service_writes.DuplicateUrl, service_writes.DemoCapReached) as exc:

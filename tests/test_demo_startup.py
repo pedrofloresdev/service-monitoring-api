@@ -15,11 +15,11 @@ from sqlalchemy.pool import StaticPool
 
 from app.core import config as config_module
 from app.core import demo_settings, runtime
-from app.core.demo_settings import DemoConfig, DemoConfigError, ResetConfig
+from app.core.demo_settings import DemoConfig, DemoConfigError, RateConfig, ResetConfig
 from app.db.base import Base
 from app.db.models.metrics import Metric
 from app.db.models.services import Service
-from app.services import demo_gate, demo_reset, demo_seeding
+from app.services import demo_attribution, demo_gate, demo_reset, demo_seeding, rate_limiter
 from app.services.demo_gate import WriteGate
 from app.services.demo_reset import Outcome, ResetCoordinator
 from app.services.demo_rules import SeedDefinition
@@ -209,6 +209,7 @@ class TestFirstChecks:
 
 NOW = datetime(2026, 11, 28, 15, 0, 0, 500000, tzinfo=UTC)
 RESET_CONFIG = ResetConfig(24, 0, 60, 10, 30, 5, 10)
+RATE_CONFIG = RateConfig(60, 60, 10, 60, 3, 0, 100, 64, 10000)
 STARTUP_RESET_OK = Outcome(ran=True, ok=True, first_check_ids=[9, 11])
 
 
@@ -219,6 +220,7 @@ class FakeCoordinator:
         self.steps = steps
         self.outcome = outcome
         self.kwargs = kwargs
+        self.on_committed: list[Callable[[], None]] = []
         steps.append("coordinator")
 
     def check_due(self, trigger: str, reconcile: bool = True) -> Outcome:
@@ -261,6 +263,13 @@ class TestLifespan:
         )
         monkeypatch.setattr(main, "start_scheduler", start_scheduler)
         monkeypatch.setattr(main, "start_demo_jobs", lambda c: steps.append("start_demo_jobs"))
+        monkeypatch.setattr(main, "load_rate_config", lambda global_cap: RATE_CONFIG)
+        monkeypatch.setattr(
+            main, "add_sweep_job", lambda sweep, seconds: steps.append(f"add_sweep_job {seconds}")
+        )
+        monkeypatch.setattr(rate_limiter, "limiter", None)
+        monkeypatch.setattr(demo_attribution, "attribution", None)
+        monkeypatch.setattr(demo_settings, "rate_config", None)
         monkeypatch.setattr(main, "stop_demo_jobs", lambda: steps.append("stop_demo_jobs"))
         monkeypatch.setattr(main, "stop_scheduler", lambda: steps.append("stop_scheduler"))
         monkeypatch.setattr(runtime, "wrap_stop_signals", lambda: steps.append("wrap_signals"))
@@ -270,7 +279,14 @@ class TestLifespan:
         with TestClient(main.app):
             assert demo_settings.demo_config is not None
             assert demo_reset.coordinator is not None and demo_gate.gate is not None
+            # Spec 003b: limiter and attribution published; a committed reset clears attribution.
+            assert rate_limiter.limiter is not None and rate_limiter.limiter.config == RATE_CONFIG
+            store = demo_attribution.attribution
+            assert store is not None and demo_settings.rate_config == RATE_CONFIG
+            assert demo_reset.coordinator.on_committed == [store.clear]
         assert demo_reset.coordinator is None and demo_gate.gate is None  # cleared at shutdown
+        assert rate_limiter.limiter is None and demo_attribution.attribution is None
+        assert demo_settings.rate_config is None
         return steps, started
 
     def test_startup_order(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -282,6 +298,7 @@ class TestLifespan:
             "check_due startup reconcile=False",
             "start_scheduler",
             "start_demo_jobs",
+            "add_sweep_job 60",
             "wrap_signals",
             "stop_demo_jobs",
             "stop_scheduler",
@@ -311,6 +328,7 @@ class TestLifespan:
         monkeypatch.setattr(main, "stop_scheduler", lambda: steps.append("stop_scheduler"))
         with TestClient(main.app) as client:
             assert demo_reset.coordinator is None and demo_gate.gate is None
+            assert rate_limiter.limiter is None and demo_attribution.attribution is None
             assert set(client.get("/").json()) == {"name", "version", "docs"}
         assert steps == ["start_scheduler", "stop_demo_jobs", "stop_scheduler"]
 

@@ -72,7 +72,16 @@ def server_options(demo: bool, port: int) -> dict[str, Any]:
 
 def demo_server_options(port: int) -> dict[str, Any]:
     """The single place for demo-mode server options (RF-1)."""
-    return {"host": HOST, "port": port, "workers": 1, "reload": False}
+    return {
+        "host": HOST,
+        "port": port,
+        "workers": 1,
+        "reload": False,
+        # Spec 003b RF-2: the connection address is never rewritten from forwarding headers
+        # (the app identifies clients itself), and client addresses stay out of the log.
+        "proxy_headers": False,
+        "access_log": False,
+    }
 
 
 # -- signals ------------------------------------------------------------------------------
@@ -212,7 +221,7 @@ def _demo(
         return 1
     port = parse_port(os.environ.get("PORT"))  # after WEB_CONCURRENCY, which comes first
     try:
-        _, lock_config, _ = validate_demo_settings()  # every error at once
+        _, lock_config, _, _ = validate_demo_settings()  # every error at once
     except DemoConfigError as exc:
         logger.error("%s", exc)
         return 1

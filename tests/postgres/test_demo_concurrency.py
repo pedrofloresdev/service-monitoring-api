@@ -47,7 +47,7 @@ def factory(
 
 @pytest.fixture(autouse=True)
 def slow_checks(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in ("_check_global_cap", "_check_host_cap", "duplicate_exists"):
+    for name in ("_check_global_cap", "_check_client_cap", "_check_host_cap", "duplicate_exists"):
         real = getattr(service_writes, name)
 
         def slowed(*args: Any, _real: Any = real, **kwargs: Any) -> Any:
@@ -156,3 +156,42 @@ def test_concurrent_duplicate_updates_give_409_never_500(
     ids = _insert(factory, *[f"https://u{i}.example/" for i in range(THREADS)])
     outcomes = _race(factory, [_update(i, "https://same.example/") for i in ids])
     assert sorted(outcomes) == ["DuplicateUrl"] * (THREADS - 1) + ["ok"]
+
+
+# ---------------------------------------------------------------------------
+# Spec 003b RF-9, RNF-3: the per-client cap under concurrency
+# ---------------------------------------------------------------------------
+
+
+def test_concurrent_creates_from_one_client_never_exceed_the_per_client_cap(
+    factory: sessionmaker[Session], demo_config: DemoConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.core import demo_settings
+    from app.core.demo_settings import RateConfig
+    from app.services import demo_attribution
+    from app.services.demo_attribution import Attribution
+
+    store = Attribution()
+    real_record = store.record
+
+    def slow_record(service_id: int, client: str) -> None:
+        # The advisory lock is released at the commit, before the attribution is recorded;
+        # only the process lock keeps another create from re-checking in that window.
+        time.sleep(CHECK_DELAY_SECONDS)
+        real_record(service_id, client)
+
+    store.record = slow_record  # type: ignore[method-assign]
+    monkeypatch.setattr(demo_attribution, "attribution", store)
+    monkeypatch.setattr(
+        demo_settings, "rate_config", RateConfig(60, 60, 10, 60, 1, 0, 100, 64, 10000)
+    )
+
+    def create_as_a(index: int) -> Callable[[Session], object]:
+        payload = ServiceCreate(name="n", url=f"https://c{index}.example/", check_interval=300)
+        return lambda db: service_writes.create_service(db, payload, client="A")
+
+    work = [create_as_a(i) for i in range(THREADS)]
+    outcomes = _race(factory, work)
+    assert sorted(outcomes) == ["DemoCapReached"] * (THREADS - 1) + ["ok"]
+    assert store.count("A") == 1
+    assert len(_visitor_urls(factory)) == 1

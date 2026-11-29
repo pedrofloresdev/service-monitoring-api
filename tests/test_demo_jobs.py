@@ -39,12 +39,15 @@ def stop_after() -> Iterator[None]:
 
 def test_job_configuration() -> None:
     coordinator = FakeCoordinator()
-    scheduler = demo_jobs.start_demo_jobs(coordinator, now=NOW)  # type: ignore[arg-type]
+    # The real clock: APScheduler computes next_run_time against it, so a fixed date goes stale.
+    now = datetime.now(UTC)
+    scheduler = demo_jobs.start_demo_jobs(coordinator, now=now)  # type: ignore[arg-type]
     assert scheduler is not scheduler_module.scheduler  # separate from the check jobs
     slot = scheduler.get_job(demo_jobs.SLOT_JOB)
     poll = scheduler.get_job(demo_jobs.POLL_JOB)
     assert slot is not None and poll is not None
-    assert slot.next_run_time == datetime(2026, 11, 29, tzinfo=UTC)  # the next slot
+    next_midnight = datetime.combine(now.date() + timedelta(days=1), datetime.min.time(), UTC)
+    assert slot.next_run_time == next_midnight  # the next slot (anchor 0, every 24 h)
     assert slot.trigger.interval == timedelta(hours=24)
     assert poll.trigger.interval == timedelta(seconds=60)
     for job in (slot, poll):
@@ -95,3 +98,32 @@ def test_demo_job_runs_while_check_workers_are_busy(monkeypatch: pytest.MonkeyPa
 def test_stop_demo_jobs_is_safe_when_not_started() -> None:
     demo_jobs.stop_demo_jobs()
     demo_jobs.stop_demo_jobs()
+
+
+def test_sweep_job_runs_every_general_window(caplog: pytest.LogCaptureFixture) -> None:
+    demo_jobs.start_demo_jobs(FakeCoordinator(), now=NOW)  # type: ignore[arg-type]
+    calls: list[int] = []
+    demo_jobs.add_sweep_job(lambda: calls.append(1), 60)
+    assert demo_jobs.demo_scheduler is not None
+    job = demo_jobs.demo_scheduler.get_job(demo_jobs.SWEEP_JOB)
+    assert job is not None and job.trigger.interval == timedelta(seconds=60)
+    job.func()
+    assert calls == [1]
+
+
+def test_a_failing_sweep_is_logged_and_never_raises(caplog: pytest.LogCaptureFixture) -> None:
+    demo_jobs.start_demo_jobs(FakeCoordinator(), now=NOW)  # type: ignore[arg-type]
+
+    def broken() -> None:
+        raise RuntimeError("boom")
+
+    demo_jobs.add_sweep_job(broken, 60)
+    assert demo_jobs.demo_scheduler is not None
+    job = demo_jobs.demo_scheduler.get_job(demo_jobs.SWEEP_JOB)
+    assert job is not None
+    job.func()  # must not raise
+    assert "Rate limiter sweep failed" in [r.getMessage() for r in caplog.records]
+
+
+def test_add_sweep_job_without_demo_jobs_is_a_no_op() -> None:
+    demo_jobs.add_sweep_job(lambda: None, 60)

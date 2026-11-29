@@ -625,3 +625,175 @@ class TestAtomicCapStep:
         resp = client.post(BASE, json=_body(submitted))
         assert resp.status_code == 409 and resp.json() == expected
         assert db_session.query(Service).filter(Service.url == submitted).count() == 0
+
+
+# ---------------------------------------------------------------------------
+# Spec 003b RF-9, RF-10: the per-client cap and attribution (per-client cap 1 or 2)
+# ---------------------------------------------------------------------------
+
+from app.core import demo_settings as demo_settings_module  # noqa: E402
+from app.core.demo_settings import RateConfig  # noqa: E402
+from app.schemas.services import ServiceCreate, ServiceUpdate  # noqa: E402
+from app.services import demo_attribution, service_writes  # noqa: E402
+from app.services.demo_attribution import Attribution  # noqa: E402
+
+A, B = "203.0.113.1", "203.0.113.2"
+
+
+def _client_msg(cap: int) -> dict[str, str]:
+    return {"detail": f"Demo limit reached: at most {cap} visitor services per client."}
+
+
+@pytest.fixture
+def per_client(monkeypatch: pytest.MonkeyPatch, demo_config: DemoConfig) -> Any:
+    """Demo mode with 003b on: per-client cap 2 unless a test changes it."""
+
+    def install(cap: int = 2) -> Attribution:
+        rate = RateConfig(60, 60, 10, 60, cap, 0, 100, 64, 10000)
+        store = Attribution()
+        monkeypatch.setattr(demo_settings_module, "rate_config", rate)
+        monkeypatch.setattr(demo_attribution, "attribution", store)
+        return store
+
+    return install
+
+
+def _create(db: Session, url: str, client: str | None) -> Service:
+    return service_writes.create_service(db, ServiceCreate(name="n", url=url), client=client)
+
+
+class TestPerClientCap:
+    def test_cap_boundary_and_other_clients(self, db_session: Session, per_client: Any) -> None:
+        store = per_client(2)
+        _create(db_session, "https://a1.example/", A)
+        _create(db_session, "https://a2.example/", A)
+        with pytest.raises(service_writes.DemoCapReached) as exc:
+            _create(db_session, "https://a3.example/", A)
+        assert exc.value.message == _client_msg(2)["detail"]
+        assert _create(db_session, "https://b1.example/", B).origin == "visitor"
+        assert (store.count(A), store.count(B)) == (2, 1)
+
+    def test_global_cap_comes_first(self, db_session: Session, per_client: Any) -> None:
+        store = per_client(1)
+        for i in range(4):
+            _store(db_session, f"https://g{i}.example/")
+        store.record(999, A)  # A is also at its per-client cap
+        with pytest.raises(service_writes.DemoCapReached) as exc:
+            _create(db_session, "https://new.example/", A)
+        assert exc.value.message == GLOBAL_MSG["detail"]
+
+    def test_per_client_before_per_host(self, db_session: Session, per_client: Any) -> None:
+        store = per_client(1)
+        mine = _store(db_session, "https://mine.example/")
+        store.record(mine.id, A)
+        _fill_host(db_session)  # h.example is at its per-host cap of 2 (4 visitors would be global)
+        with pytest.raises(service_writes.DemoCapReached) as exc:
+            _create(db_session, "https://h.example/c", A)
+        assert exc.value.message == _client_msg(1)["detail"]
+        with pytest.raises(service_writes.DemoCapReached) as exc:
+            _create(db_session, "https://h.example/c", B)  # B is under its cap: the host cap
+        assert exc.value.message == _host_msg("h.example")["detail"]
+
+    def test_cap_filled_during_the_lookup_gives_the_per_client_409(
+        self,
+        db_session: Session,
+        per_client: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        fake_resolver: FakeResolver,
+    ) -> None:
+        from app.services import url_safety
+
+        store = per_client(1)
+
+        def another_create_by_a_commits(host: str, timeout: float, gai: Any = None) -> Any:
+            racer = _store(db_session, "https://racer.example/")
+            store.record(racer.id, A)
+            return fake_resolver(host, timeout)
+
+        monkeypatch.setattr(url_safety, "resolve_host", another_create_by_a_commits)
+        with pytest.raises(service_writes.DemoCapReached) as exc:
+            _create(db_session, "https://second.example/", A)
+        assert exc.value.message == _client_msg(1)["detail"]  # from the atomic re-check
+        assert store.count(A) == 1
+
+    def test_no_client_key_means_no_per_client_check(
+        self, db_session: Session, per_client: Any
+    ) -> None:
+        per_client(1)
+        _create(db_session, "https://x1.example/", None)
+        _create(db_session, "https://x2.example/", None)
+
+    def test_demo_mode_off_has_no_per_client_cap(
+        self, db_session: Session, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        store = Attribution()
+        monkeypatch.setattr(demo_attribution, "attribution", store)
+        monkeypatch.setattr(demo_settings_module, "demo_config", None)
+        for i in range(5):
+            _create(db_session, f"https://off{i}.example/", A)
+        assert store.count(A) == 0
+
+
+class TestAttributionChanges:
+    def test_recorded_only_on_a_committed_create(
+        self, db_session: Session, per_client: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        store = per_client(3)
+        service = _create(db_session, "https://ok.example/", A)
+        assert store.owners() == {service.id: A}
+        with pytest.raises(service_writes.DuplicateUrl):
+            _create(db_session, "https://ok.example/", A)
+        with pytest.raises(service_writes.DemoIntervalTooLow):
+            service_writes.create_service(
+                db_session,
+                ServiceCreate(name="n", url="https://slow.example/", check_interval=60),
+                client=A,
+            )
+
+        def database_error(db: Session, url: str | None, exclude_id: int | None) -> None:
+            raise RuntimeError("commit failed")
+
+        monkeypatch.setattr(service_writes, "_commit_or_duplicate", database_error)
+        with pytest.raises(RuntimeError):
+            _create(db_session, "https://broken.example/", A)
+        assert store.owners() == {service.id: A}
+
+    def test_removed_on_a_committed_delete_even_by_another_client(
+        self, db_session: Session, per_client: Any
+    ) -> None:
+        store = per_client(1)
+        service = _create(db_session, "https://a.example/", A)
+        service_writes.delete_service(db_session, service.id)  # any visitor may delete it
+        assert store.count(A) == 0
+        _create(db_session, "https://a2.example/", A)  # A has room again
+
+    def test_a_failed_delete_keeps_attribution(self, db_session: Session, per_client: Any) -> None:
+        store = per_client(1)
+        seeded = _store(db_session, "https://seeded.example/", origin="seeded")
+        store.record(seeded.id, A)  # artificial: protected services can't be deleted
+        with pytest.raises(service_writes.ServiceProtected):
+            service_writes.delete_service(db_session, seeded.id)
+        assert store.count(A) == 1
+
+    def test_updates_never_change_attribution(self, db_session: Session, per_client: Any) -> None:
+        store = per_client(2)
+        service = _create(db_session, "https://a.example/", A)
+        service_writes.update_service(
+            db_session, service.id, ServiceUpdate(url="https://elsewhere.example/")
+        )
+        assert store.owners() == {service.id: A}
+
+    def test_the_route_passes_the_client_key_from_the_middleware(
+        self, client: TestClient, per_client: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from app.services import rate_limiter
+        from app.services.rate_limiter import RateLimiter
+
+        store = per_client(1)
+        monkeypatch.setattr(
+            rate_limiter, "limiter", RateLimiter(RateConfig(60, 60, 10, 60, 1, 0, 100, 64, 10000))
+        )
+        assert client.post(BASE, json=_body("https://one.example/")).status_code == 201
+        resp = client.post(BASE, json=_body("https://two.example/"))
+        assert resp.status_code == 409 and resp.json() == _client_msg(1)
+        assert list(store.owners().values()) == ["unknown"]  # the test client has no IP address
