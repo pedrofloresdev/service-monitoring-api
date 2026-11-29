@@ -1,6 +1,6 @@
 # Spec 004 - Public demo deployment
 
-Status: draft
+Status: approved
 
 ## Context and goal
 

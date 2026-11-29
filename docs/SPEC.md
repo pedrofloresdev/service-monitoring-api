@@ -37,7 +37,8 @@ A small, reliable uptime monitor exposed as a REST API: register endpoints, chec
 - `003c-demo-reset` - demo mode: periodic UTC-slot reset of visitor data with catch-up and retry, write gate, `GET /` reset notice.
 - `003d-demo-lock` - demo mode: project start command (lock before server, migrations after lock) and single-process lock on PostgreSQL.
 - Implementation order for 003: 003a -> 003d -> 003c -> 003b. All four are needed before a public demo deployment.
-- `004-metrics-retention` - configurable retention/cleanup of old metrics.
-- `005-alerting` - notify (webhook) on UP->DOWN and DOWN->UP transitions.
-- `006-postgres-test-parity` - run the test suite against PostgreSQL in CI.
-- `007-api-auth` - API key protection for write endpoints.
+- `004-demo-deploy` - public demo deployment on free tiers (Neon PostgreSQL, trusted proxy hops = 1), automatic deploys after CI, README live-demo section.
+- `005-metrics-retention` - configurable retention/cleanup of old metrics.
+- `006-alerting` - notify (webhook) on UP->DOWN and DOWN->UP transitions.
+- `007-postgres-test-parity` - run the test suite against PostgreSQL in CI.
+- `008-api-auth` - API key protection for write endpoints.
