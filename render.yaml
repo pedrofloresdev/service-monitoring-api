@@ -24,13 +24,15 @@ services:
       - key: WEB_CONCURRENCY
         value: "1"
       # Owner-confirmed seeds (spec 004 RF-4, RF-5; checked with `python -m tools.live_checks seeds`).
+      # check_interval 300: one request every 5 minutes per site (spec 004 RF-5); without it,
+      # seeds use the app's default of 60 s.
       - key: DEMO_SEED_SERVICES
         value: >-
-          [{"name": "Example", "url": "https://example.com/"},
-          {"name": "Python", "url": "https://www.python.org/"},
-          {"name": "IANA", "url": "https://www.iana.org/"},
-          {"name": "PostgreSQL", "url": "https://www.postgresql.org/"},
-          {"name": "FastAPI", "url": "https://fastapi.tiangolo.com/"}]
+          [{"name": "Example", "url": "https://example.com/", "check_interval": 300},
+          {"name": "Python", "url": "https://www.python.org/", "check_interval": 300},
+          {"name": "IANA", "url": "https://www.iana.org/", "check_interval": 300},
+          {"name": "PostgreSQL", "url": "https://www.postgresql.org/", "check_interval": 300},
+          {"name": "FastAPI", "url": "https://fastapi.tiangolo.com/", "check_interval": 300}]
       # Secret: entered once in Render's dashboard, never in this file (spec 004 RF-11).
       # Format: docs/deployment.md (direct Neon endpoint, verify-full TLS parameters).
       - key: DATABASE_URL

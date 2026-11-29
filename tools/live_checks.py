@@ -173,11 +173,17 @@ def smoke(client: httpx.Client, base: str, seed_names: Sequence[str]) -> list[st
             return [f"GET /health returned {health.status_code}"]
         problems: list[str] = []
         status = client.get(f"{base}/api/v1/status")
-        listed = {entry.get("name") for entry in status.json().get("services", [])}
-        missing = [name for name in seed_names if name not in listed]
-        if missing:
-            problems.append(f"GET /api/v1/status lacks seeded service(s): {', '.join(missing)}")
-        if "demo_notice" not in client.get(f"{base}/").json():
+        if status.status_code != 200:
+            problems.append(f"GET /api/v1/status returned {status.status_code}")
+        else:
+            listed = {entry.get("name") for entry in status.json().get("services", [])}
+            missing = [name for name in seed_names if name not in listed]
+            if missing:
+                problems.append(f"GET /api/v1/status lacks seeded service(s): {', '.join(missing)}")
+        root = client.get(f"{base}/")
+        if root.status_code != 200:
+            problems.append(f"GET / returned {root.status_code}")
+        elif "demo_notice" not in root.json():
             problems.append("GET / has no demo_notice")
     except httpx.HTTPError as exc:
         return [f"request failed: {type(exc).__name__}"]
