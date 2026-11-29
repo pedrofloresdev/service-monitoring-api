@@ -1,6 +1,6 @@
 # Validation - 003b Demo mode: rate limiting and client identification
 
-**Verdict: PENDING `/sdd-validate`.** CI is green on PR #11.
+**Verdict: SPEC FULFILLED** (re-validation 2026-11-29 on `4df592f`; CI run 46206009214 green on PR #11).
 
 Local evidence was collected on 2026-11-28 on WSL2, with Python 3.11, Docker and PostgreSQL 15.19. `/sdd-validate` re-runs everything rather than trusting this file.
 
@@ -94,8 +94,6 @@ Verdict: NOT FULFILLED, on the quality gate only. Every RF and RNF passed. Findi
 
 After the fixes: `ruff check .` and `ruff format --check .` clean (132 files), `mypy` no issues in 85 files, `pytest` 983 passed at 98.01%, `pytest -m postgres --no-cov` 42 passed, `python -m tools.schema_check` no differences.
 
-## Pending
+## Re-validation (2026-11-29)
 
-1. CI green on the fix commit; re-run `/sdd-validate 003b-rate-limiting`.
-
-Done earlier: PR #11 opened with the owner's confirmation; CI run 46203196646 green (all five checks); T9 ticked.
+Verdict: SPEC FULFILLED, on `4df592f`. The reviewer confirmed both fixes (the only `app/` change is the client key moving before the check, and the new `TestFailOpen` assertion fails without it), re-ran every check (983 passed at 98.01%, 42 PostgreSQL tests, schema check clean, CI run 46206009214 green), found no other test comparing a real scheduler time with a fixed date, and agreed findings 3 to 7 are non-blocking. No new findings. The manual Compose run was not repeated; nothing it covers changed.
