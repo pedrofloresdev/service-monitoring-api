@@ -39,7 +39,7 @@ Spec: [spec.md](spec.md). Plan: [plan.md](plan.md). One task at a time, each com
   - **Owner:** delete the scratch project.
   - Done when: each item has a recorded result. If the lock release takes longer than 60 s (the lock wait), the plan stops and goes back to the owner (plan §10).
 
-- [ ] **T3. Pure deploy rules, tests first.** RF-13, RF-14, RF-16
+- [x] **T3. Pure deploy rules, tests first.** RF-13, RF-14, RF-16
   - `tests/test_deploy_rules.py` (red), then `tools/deploy_rules.py` with:
     - `gate`;
     - `passing_commit`;
