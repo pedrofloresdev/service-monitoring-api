@@ -1,0 +1,41 @@
+# Validation - 004 Public demo deployment
+
+**Verdict: IN PROGRESS** (go-live checks running; the README link is not yet published).
+
+Live demo: `https://service-monitoring-api-demo.onrender.com` (Render free, Virginia; Neon free, aws-us-east-1, PostgreSQL 15). Implementation PR #12, merged as `2e00781`. CI run 46219993917 on the PR was green (all five checks).
+
+## Pre-merge verification (T1 to T7)
+
+T1 (Render) and T2 (Neon) results are in `plan.md` §0. They led to spec amendments 1 (hops = 3) and 2 (start-first handover), and to spec 003d amendment 1 (waiting responder, `idle_session_timeout`). Local checks before the PR:
+- `ruff`, `format` and `mypy` clean;
+- `pytest`: 1078 passed;
+- `pytest -m postgres`: 44 passed;
+- `schema_check`: no differences;
+- actionlint with shellcheck: clean.
+
+## Deploys
+
+| Item | Result | Evidence |
+|---|---|---|
+| First automatic run after the merge | PASS (expected partial) | `deploy.yml` run 46300329465. `gate` passed. `build` first failed with `denied` (the package had no Actions write access); after the owner granted it, a re-run of the failed jobs passed. `release` failed as expected: `missing environment variable(s): RENDER_API_KEY, RENDER_SERVICE_ID, DEMO_BASE_URL` (the Render service didn't exist yet). The image is public: anonymous manifest requests return 200 for `:latest` and `:2e00781…`. |
+| First start on Render (from the Blueprint) | PASS after a fix | The first attempt used the pooled Neon host (`-pooler`). The demo refused to start with Neon's `unsupported startup parameter in options: tcp_keepalives_idle`, as intended (spec 003d needs a real session). With the direct host it started. |
+| Manual deploy through the workflow (RF-14, RF-15) | PASS | `deploy.yml` run 46302349080 (`workflow_dispatch`, `2e00781`): gate `deploy=true reason=ok`, build, then release `deploy dep-dc680jk9v7es73d0lfb0 … live after 23 s`, `/health 200 after 34 s`. |
+| Start-first handover seen by a client polling every second | PASS, with a wording correction | 62 s all 200, then 4 s of `/health` 200 with `/api/v1/status` 503 (the waiting responder), then about 4 s of 502 on everything (the app's start-up before uvicorn binds the port), then all 200. 003d RF-5a's "well under one second" was corrected to the measured app start-up (owner-approved, `5cda826`). |
+
+## Go-live checks (plan §3.3)
+
+| Step | Result | Evidence |
+|---|---|---|
+| 1. Seeds before the first deploy | PASS | `python -m tools.live_checks seeds`: Example, Python, IANA, PostgreSQL and FastAPI OK (Wikipedia excluded: 403 to the check user agent) |
+| 1. Neon setup | PASS | T2 on the scratch project: PostgreSQL 15.20, timezone GMT, direct endpoint, `verify-full` connects, wrong CA, `sslrootcert=system` and `sslmode=disable` refused. The live project uses the same settings (`docs/deployment.md` §2). |
+| 2. First deploy | PASS | above |
+| 3. Smoke and seeds' first checks | PASS | `live_checks smoke`: OK. The first 3 stored checks of seeds 1 to 5 are all UP. |
+| 4. Transport | PASS | HTTPS 200 with `ssl_verify_result=0` (`curl`, no `-k`). Plain HTTP: 301 to HTTPS. HC-4: the hostname resolves only to Cloudflare addresses (T1). |
+| 5. Latency (RNF-2) | PASS | `live_checks latency`: p95 155 ms over 20 requests (min 99, max 161) |
+| 6. Client identification (RF-6) | PASS | Network A: 60 accepted, then 429 with `Retry-After: 53`; with a forged `X-Forwarded-For: 198.51.100.9`, still 429. While network A was kept limited, network B (mobile data) got 200 with all 5 services. IPv6: not served by Render (no AAAA record), so IPv4 only is verified. |
+| 7. 30 minutes without a restart (RF-9) | PENDING | |
+| 8. Wake (RF-20, RF-21, RNF-3) | PENDING | |
+| 9. Rollback (RF-16) | PENDING | |
+| 10. Disruptive check (RF-16, RF-19) | PENDING (needs the owner's OK at the time) | |
+| 11. Credential search (RF-11) | PENDING | |
+| 12. README link (RF-23) | PENDING | |
