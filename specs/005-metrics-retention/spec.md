@@ -1,6 +1,6 @@
 # Spec 005 - Metrics retention
 
-Status: draft
+Status: approved (2026-11-30, after three `/sdd-clarify` passes)
 
 ## Context and goal
 
@@ -36,7 +36,7 @@ Principle 1 says a metric is never fabricated, dropped or silently altered. The 
   - it logs the number it deleted when it ends, whatever the outcome;
   - if the process exits during a run, the end line may be missing. That happens when it is killed, when it loses the demo lock, or on a graceful stop that exits before the batch in progress ends (RF-12). The start line still records the rule that was applied: checks before that cutoff may have been deleted.
 
-The exception is added to the constitution's "Approved exceptions" list when this spec is approved.
+The exception is listed in the constitution's "Approved exceptions".
 
 ## Users
 
@@ -88,7 +88,7 @@ Running:
   - A run waits between batches until the reset ends, and the wait counts towards the run's time budget.
   - A reset that becomes due during a batch waits for that batch to end before its own time limit starts. The statement timeout bounds that wait. This is the one change to spec 003c's procedure.
   - Demo mode runs one process (spec 003d), so the signal is in-process. With demo mode off there is no reset.
-  - **Amendment to spec 003c RF-8**, recorded in 003c when this spec is approved: the reset's maximum duration counts from after this wait, and the wait is bounded by the cleanup statement timeout. The slot is still fixed when the reset starts (003c RF-4, RF-6), and nothing else in 003c changes. With no batch in progress the wait is zero, so 003c's existing tests stay valid.
+  - **Amendment to spec 003c RF-8**, recorded in 003c: the reset's maximum duration counts from after this wait, and the wait is bounded by the cleanup statement timeout. The slot is still fixed when the reset starts (003c RF-4, RF-6), and nothing else in 003c changes. With no batch in progress the wait is zero, so 003c's existing tests stay valid.
 - **RF-11:** IF a batch fails, including by reaching the statement timeout or by losing a lock conflict, THEN THE SYSTEM SHALL end the run as "failed" and keep serving requests and running checks. The next run starts one interval later. An error inside a run never stops later runs.
 - **RF-12:** WHEN the application begins a graceful stop (a stop signal), or loses the demo lock (spec 003d), THE SYSTEM SHALL start no further cleanup batch.
   - On a graceful stop, the run ends as "stopped" after the batch in progress. The application's stop doesn't wait for it, as today, so the end line appears only if that batch ends before the process exits.
