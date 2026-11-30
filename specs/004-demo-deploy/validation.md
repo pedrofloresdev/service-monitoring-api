@@ -1,6 +1,6 @@
 # Validation - 004 Public demo deployment
 
-**Verdict: IN PROGRESS** (go-live checks 1 to 11 pass; pending: the README link, live after PR B's merge, and the RNF-1 and RNF-6 dashboard readings).
+**Verdict: IN PROGRESS** (go-live checks 1 to 11 pass; pending: only the RNF-1 and RNF-6 dashboard readings).
 
 Live demo: `https://service-monitoring-api-demo.onrender.com` (Render free, Virginia; Neon free, aws-us-east-1, PostgreSQL 15). Implementation PR #12, merged as `2e00781`. CI run 46219993917 on the PR was green (all five checks).
 
@@ -40,5 +40,5 @@ T1 (Render) and T2 (Neon) results are in `plan.md` §0. They led to spec amendme
 | 9. Rollback (RF-16) | PASS | `deploy.yml` run 46314671792, `mode: rollback` to the previous healthy commit `2e00781`: gate `reason=ok`, `rollback allowed` (no migration file added by `b62d9ea`), `live after 24 s`, `/health 200 after 34 s`, `smoke: OK`. Then run 46314826066 redeployed the head `b62d9ea`: `live after 24 s`, `smoke: OK`. |
 | 10. Disruptive check (RF-16, RF-19) | PASS | The owner delegated it, then ran it in Render's dashboard on 2026-11-29: `DEMO_RATE_GENERAL_LIMIT=abc` (22:18 UTC). Render: `Deploy failed for dc3f08d, Exited with status 1`; log `Invalid demo settings: DEMO_RATE_GENERAL_LIMIT: must be a whole number written with decimal digits only`. A monitor polling every 2 s from 22:18:44 saw `/health` 200 on every sample and the API 200: the old instance kept serving throughout, and no deploy failure reaches visitors. Variable deleted at 22:22 UTC: `Deploy live for dc3f08d`, with the usual handover (one 503 from the waiting responder, 4 s of 502), then `smoke: OK`. Automatic restart after an exit (RF-19): when the first Blueprint start failed (pooled URL), Render's log showed `Instance srv-… restarted` after the exit with status 1. |
 | 11. Credential search (RF-11) | PASS | Pattern search, without needing the values: Neon passwords start with `npg_` and Render keys with `rnd_`. Also searched for `postgresql://user:password@ep-` URLs and `neon.tech` hosts. Zero hits in `git log -p --all`, in the working tree and in the downloaded logs of the last 15 Actions runs (`RENDER_API_KEY` shows as `***`). The Render logs the owner shared contain only the Neon hostname, never the password (spec 003d's messages remove it). |
-| 12. README link (RF-23) | PENDING | |
+| 12. README link (RF-23) | PASS | PR #14 merged as `87bb84e` on 2026-11-30. CI run 46343466141 green on `master`, then `deploy.yml` run 46343654126 (`workflow_run`): `reason=ok`, `live after 24 s`, `/health 200 after 24 s`. `live_checks smoke` at 02:55 UTC: OK. The README on `master` links `https://service-monitoring-api-demo.onrender.com`. |
 | RNF-1 use, RNF-6 memory (T9) | PENDING | Readings from Render's service metrics (memory, CPU, instance hours) and Neon's usage page (CU-hours, storage), taken by the owner. |
