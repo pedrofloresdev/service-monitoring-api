@@ -22,7 +22,7 @@ Rules for every task:
     - `budget_exhausted` just below, at and above the interval;
     - the exact start, end (each outcome, zero deleted, an error type) and skip lines, with INFO or WARNING levels.
 
-- [ ] **T2. The five settings.** Add them to `app/core/config.py` (plan §2), with the digits-only and minimum-retention validators. Add commented entries to `.env.example`. Tests first in `tests/test_retention_settings.py`. RF-1, RF-2
+- [x] **T2. The five settings.** Add them to `app/core/config.py` (plan §2), with the digits-only and minimum-retention validators. Add commented entries to `.env.example`. Tests first in `tests/test_retention_settings.py`. RF-1, RF-2
   - Done when the tests show:
     - the defaults;
     - each lower and upper bound accepted, and one past each refused;
