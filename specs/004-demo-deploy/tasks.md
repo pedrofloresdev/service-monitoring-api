@@ -76,7 +76,7 @@ Spec: [spec.md](spec.md). Plan: [plan.md](plan.md). One task at a time, each com
     - seed checks rejecting a redirect, a wrong status, and `robots.txt` disallowing `/` for `*` or for the check user agent, while ignoring rules for other agents;
     - `smoke` failing when the status list lacks a seed or `GET /` lacks the demo notice.
 
-- [ ] **T6. Deploy workflow and Blueprint.** RF-3, RF-4, RF-11 to RF-15, RF-17
+- [x] **T6. Deploy workflow and Blueprint.** RF-3, RF-4, RF-11 to RF-15, RF-17
   - Add `.github/workflows/deploy.yml` (plan §3.1: gate, build, release; actions pinned by SHA; per-job permissions; concurrency `deploy-demo`) and `render.yaml` (plan §2 and §4, with the seed list confirmed by the owner, OQ-2).
   - **Owner:**
     - confirm the seed list;
@@ -102,7 +102,7 @@ Spec: [spec.md](spec.md). Plan: [plan.md](plan.md). One task at a time, each com
     - a search of the diff for `neon.tech` hostnames, `onrender.com` service names or key-like strings finds only placeholders;
     - all quality checks are green.
 
-- [ ] **T8. Merge, first deploy and go-live checks 1 to 9.** RF-1 to RF-10, RF-13 to RF-17, RF-20, RF-21, RNF-2, RNF-3, RNF-5
+- [x] **T8. Merge, first deploy and go-live checks 1 to 9.** RF-1 to RF-10, RF-13 to RF-17, RF-20, RF-21, RNF-2, RNF-3, RNF-5
   - **Owner:** OK to push and open the PR.
   - I push, open the PR and get CI green. **Owner:** merge.
   - The automatic deploy of the merge commit runs, or, if the service needs its first image, the owner runs `deploy.yml` manually for the `master` head (RF-14).
