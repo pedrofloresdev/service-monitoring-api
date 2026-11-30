@@ -34,7 +34,7 @@ Rules for every task:
     - `python -m app.serve` (through `serve.main`) logging `Invalid settings:` with one line per error and exit 1;
     - the `.env.example` test passing, and all quality checks green.
 
-- [ ] **T3. The cleanup run on SQLite.** `app/services/retention.py`: `batch_turn`, `delete_batch` and `run_cleanup` (plan §4), with the PostgreSQL-only parts (claim, statement timeout) behind the dialect check. Tests first in `tests/test_retention.py`. RF-5, RF-6, RF-9, RF-10 (cleanup side), RF-11, RF-12 (run side), RF-13
+- [x] **T3. The cleanup run on SQLite.** `app/services/retention.py`: `batch_turn`, `delete_batch` and `run_cleanup` (plan §4), with the PostgreSQL-only parts (claim, statement timeout) behind the dialect check. Tests first in `tests/test_retention.py`. RF-5, RF-6, RF-9, RF-10 (cleanup side), RF-11, RF-12 (run side), RF-13
   - Done when the tests, with an injected clock, monotonic clock and `wait`, show:
     - expired checks of active, paused, seeded and visitor services deleted;
     - newer checks and every service kept;
