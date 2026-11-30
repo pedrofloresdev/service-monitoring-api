@@ -1,6 +1,6 @@
 # 005 - Metrics retention: tasks
 
-Status: draft
+Status: approved (2026-11-30)
 Spec: `spec.md` (approved 2026-11-30) · Plan: `plan.md` (approved 2026-11-30)
 
 Rules for every task:
@@ -13,7 +13,7 @@ Rules for every task:
 
 ## Tasks
 
-- [ ] **T1. Pure rules, test first.** Write `tests/test_retention_rules.py` first, then `app/services/retention_rules.py` (plan §3). RF-1, RF-2, RF-9, RF-13, RNF-5
+- [x] **T1. Pure rules, test first.** Write `tests/test_retention_rules.py` first, then `app/services/retention_rules.py` (plan §3). RF-1, RF-2, RF-9, RF-13, RNF-5
   - The rules: `minimum_retention_days`, `require_digits`, `cutoff`, `budget_exhausted`, `Outcome`, `RunResult`, `start_line`, `end_line` and `SKIP_LINE`.
   - Done when the tests failed first and pass after, covering:
     - `minimum_retention_days` for 3, 0 and -1;
