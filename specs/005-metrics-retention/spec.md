@@ -10,11 +10,11 @@ Every check the API runs is stored as a metric, and nothing is ever deleted. The
 
 Over time this costs storage and makes queries over a service's history slower.
 
-Goal: keep only the checks from a configurable recent period, and delete older ones automatically. The stored checks then stay bounded by the number of services, their check intervals, and the period plus one cleanup interval, as long as each cleanup run completes (RF-9 reports when one doesn't).
+Goal: keep only the checks from a configurable recent period, and delete older ones automatically. The stored checks then stay bounded by the number of services, their check intervals, and the period plus about two cleanup intervals, as long as cleanup runs complete (RF-13 reports when one doesn't).
 
 Owner decisions (2026-11-30) that shape this spec:
 - **Deleting by age is an approved exception to constitution principle 1** (below). The principle itself is unchanged.
-- **The period is always on.** The default is 30 days, configurable in whole days from 1 to 3650. There is no "keep forever" value.
+- **The period is always on.** The default is 30 days, configurable in whole days up to 3650. There is no "keep forever" value. The shortest allowed period is `FAIL_THRESHOLD` + 1 days, 4 with the default threshold (clarify pass 2). A service's check interval is at most one day, so a running service always keeps more than `FAIL_THRESHOLD` checks. UP/DOWN and its presence in the aggregated status then work as today.
 - **The cleanup runs at start-up, then periodically.** The default interval is one hour, configurable. It deletes in batches, so requests and checks keep working, and a failure only waits for the next run.
 - **Strictly by age.** Every check older than the period is deleted, with no exception for a service's latest checks.
 - **Visible only in the logs.** Each run logs what it deleted. The API and its schema document don't change. The same rule applies to every service, and to the public demo with the default settings.
@@ -24,14 +24,17 @@ Owner decisions (2026-11-30) that shape this spec:
 
   The README states both. The exception below stays limited to deleting expired checks.
 
-Clarify pass 1 (51 items) was resolved on 2026-11-30. Its answers are written into the requirements below.
+Clarify passes 1 (51 items) and 2 (37 items) were resolved on 2026-11-30. Its answers are written into the requirements below.
 
 ## Owner-approved exception to constitution principle 1
 
 Principle 1 says a metric is never fabricated, dropped or silently altered. The owner approves this exception (2026-11-30), limited to what this spec describes:
 - the automatic deletion of stored checks whose check time is older than the configured retention period;
 - nothing else is deleted: no service, and no check inside the period;
-- no deletion is silent. Every cleanup run logs how many checks it deleted and its cutoff, whether it completed, stopped early or failed (RF-11, RF-12).
+- no deletion is silent:
+  - every cleanup run logs its cutoff when it starts, before deleting anything (RF-13);
+  - it logs the number it deleted when it ends, whatever the outcome;
+  - if the process is killed during a run (for example, on loss of the demo lock), the end line may be missing, but the start line still records the rule that was applied: checks before that cutoff may have been deleted.
 
 The exception is added to the constitution's "Approved exceptions" list when this spec is approved.
 
@@ -52,7 +55,7 @@ The exception is added to the constitution's "Approved exceptions" list when thi
 - **Retention period:** the `METRICS_RETENTION_DAYS` setting, in whole days. One day is 24 hours.
 - **Cutoff:** the application's current time in UTC when a cleanup run starts, minus the retention period. It is fixed for the whole run.
 - **Expired check:** a check whose check time is strictly earlier than the cutoff. A check exactly at the cutoff is kept.
-- **Cleanup run:** one pass that deletes expired checks in batches until none is left, it reaches its time budget (RF-9), it fails, or the application stops.
+- **Cleanup run:** one pass that deletes expired checks in batches. It ends when a batch deletes fewer than the batch size, it reaches its time budget (RF-9), a batch fails, or the application stops.
 - **Batch:** one deletion of at most the batch size of expired checks, committed on its own.
 
 ## Functional requirements
@@ -62,29 +65,36 @@ Settings:
 
   | Setting | Meaning | Default | Allowed values |
   |---|---|---|---|
-  | `METRICS_RETENTION_DAYS` | retention period | 30 | whole number, 1 to 3650 |
-  | `METRICS_CLEANUP_INTERVAL_MINUTES` | time between the starts of two cleanup runs | 60 | whole number, 5 to 1440 |
+  | `METRICS_RETENTION_DAYS` | retention period | 30 | whole number, `FAIL_THRESHOLD` + 1 to 3650 |
+  | `METRICS_CLEANUP_INTERVAL_MINUTES` | time from the end of one cleanup run to the start of the next, and a run's time budget | 60 | whole number, 5 to 1440 |
   | `METRICS_CLEANUP_BATCH_SIZE` | most checks deleted by one batch | 1000 | whole number, 100 to 100000 |
   | `METRICS_CLEANUP_BATCH_PAUSE_SECONDS` | pause after each batch that deleted checks | 0.1 | decimal, 0 to 10 |
   | `METRICS_CLEANUP_STATEMENT_TIMEOUT_SECONDS` | longest time one batch may take on PostgreSQL | 30 | whole number, 1 to 300 |
 
   The plan measures RNF-1 and RNF-2 with these defaults. If they can't both hold, the owner decides new defaults through a spec change before implementation.
-- **RF-2:** IF any of these settings has an invalid value, THEN THE SYSTEM SHALL refuse to start. It logs the existing "Invalid settings" message, with one line per invalid setting that names the setting and its allowed values.
+- **RF-2:** IF any of these settings has an invalid value, THEN THE SYSTEM SHALL refuse to start. With the project start command, it logs the existing "Invalid settings" message, with one line per error that names the setting and the reason. A whole number is written with decimal digits only, so `30.0` is invalid. A retention shorter than `FAIL_THRESHOLD` + 1 days is refused with a reason that names both settings. All values in the ranges may be combined.
 
 Running:
-- **RF-3:** WHEN the application has finished its start-up steps (including a due demo reset, spec 003c), THE SYSTEM SHALL start one cleanup run in the background. Request handling SHALL begin without waiting for it.
-- **RF-4:** WHILE the application is running, THE SYSTEM SHALL start a cleanup run every cleanup interval, counted from the start of the start-up run (fixed rate).
+- **RF-3:** WHEN the application has finished all its start-up steps, just before it begins serving requests, THE SYSTEM SHALL start one cleanup run in the background. With demo mode on, these steps include seeding, a due reset and starting the demo jobs (spec 003c). Request handling SHALL begin without waiting for the run.
+- **RF-4:** WHILE the application is running, THE SYSTEM SHALL start the next cleanup run one cleanup interval after the previous run ended (fixed delay). Runs in one process therefore never overlap.
 - **RF-5:** WHEN a cleanup run runs, THE SYSTEM SHALL delete expired checks of every service, whether active, paused, seeded or created by a visitor, in batches of at most the batch size. Each batch is committed on its own and followed by the batch pause when it deleted checks. Checks deleted before a stop or failure stay deleted.
 - **RF-6:** THE SYSTEM SHALL never delete a check whose check time is at or after the run's cutoff, and the cleanup SHALL never delete or change a service.
-- **RF-7:** THE SYSTEM SHALL run the cleanup without reducing the capacity used for scheduled checks and requests. A running cleanup never delays a scheduled check, and it uses at most one database connection at a time.
-- **RF-8:** WHILE a cleanup run is active anywhere on the same database, THE SYSTEM SHALL not start another one. A due run that finds one active is skipped and logs one INFO line saying so. This also holds for several API processes with demo mode off.
-- **RF-9:** WHEN a cleanup run has been running for one cleanup interval, THE SYSTEM SHALL start no further batch, and the run ends as "stopped early". The next run continues with the rest.
-- **RF-10:** WHILE a demo reset is running (spec 003c), THE SYSTEM SHALL not start a cleanup batch. A run waits between batches until the reset ends. A reset that starts during a batch waits at most for that batch, which the statement timeout bounds.
-- **RF-11:** IF a batch fails, including by reaching the statement timeout, THEN THE SYSTEM SHALL end the run as "failed" and keep serving requests and running checks. The next run starts at the next interval. An error inside a run never stops later runs.
-- **RF-12:** WHEN the application stops during a cleanup run, THE SYSTEM SHALL start no further batch, and the run ends as "stopped". The application's stop waits at most for the batch in progress.
+- **RF-7:** THE SYSTEM SHALL run the cleanup outside the workers that run scheduled checks and demo jobs. A blocked cleanup leaves every check and demo job running on time. The cleanup uses at most one connection from the connection pool that requests and checks share. It may hold one dedicated connection more for RF-8. Waiting longer than the pool's timeout for a connection is a failure under RF-11.
+- **RF-8:** WHILE a cleanup run is active in another process on the same PostgreSQL database, THE SYSTEM SHALL not start another one there. A due run that finds one active is skipped and logs one INFO line saying so, and the next one is due one interval later. A run's claim ends when its process or its database session ends, so a dead process never blocks later runs. This applies to several API processes with demo mode off, including several workers of one server. On SQLite, which serves one process, there is no cross-process claim.
+- **RF-9:** WHEN a cleanup run has been running for one cleanup interval, THE SYSTEM SHALL start no further batch, and the run ends as "stopped early". A run therefore lasts at most one interval plus one batch and its pause. The next run, one interval later, continues with the rest.
+- **RF-10:** WHILE a demo reset is running (spec 003c), THE SYSTEM SHALL not start a cleanup batch.
+  - The reset counts as running from the moment it starts, including its wait for in-flight writes, until it ends or fails. A reset waiting for a retry is not running.
+  - A run waits between batches until the reset ends, and the wait counts towards the run's time budget.
+  - A reset that becomes due during a batch waits for that batch to end before its own time limit starts. The statement timeout bounds that wait. This is the one change to spec 003c's procedure.
+  - Demo mode runs one process (spec 003d), so the signal is in-process. With demo mode off there is no reset.
+- **RF-11:** IF a batch fails, including by reaching the statement timeout or by losing a lock conflict, THEN THE SYSTEM SHALL end the run as "failed" and keep serving requests and running checks. The next run starts one interval later. An error inside a run never stops later runs.
+- **RF-12:** WHEN the application begins a graceful stop (a stop signal), or loses the demo lock (spec 003d), THE SYSTEM SHALL start no further cleanup batch.
+  - On a graceful stop, the run ends as "stopped" after the batch in progress. The application's stop doesn't wait for it, as today, so the end line appears only if that batch ends before the process exits.
+  - A batch that hasn't committed when the process exits is rolled back by the database.
+  - On loss of the demo lock, the process exits within spec 003d's bound, and no further batch can start in the meantime.
 
 Visibility:
-- **RF-13:** WHEN a cleanup run ends, THE SYSTEM SHALL log one line, which the plan fixes exactly and the tests assert. The line is logged at INFO level if the run completed, stopped early or stopped, and at WARNING if it failed. It contains:
+- **RF-13:** WHEN a cleanup run starts, THE SYSTEM SHALL log one INFO line with its cutoff in ISO 8601 UTC. This happens before any batch. WHEN the run ends, THE SYSTEM SHALL log one line, which the plan fixes exactly and the tests assert. The end line is logged at INFO level if the run completed, stopped early or stopped, and at WARNING if it failed. It contains:
   - the outcome: completed, stopped early, stopped, or failed;
   - the number of checks deleted by this run;
   - the cutoff, in ISO 8601 UTC;
@@ -101,7 +111,7 @@ Effects on reads:
 Documentation:
 - **RF-17:** THE SYSTEM SHALL document, in the README for operators and API clients and in the architecture document for maintainers:
   - the settings, their defaults and allowed values;
-  - that stored history covers the retention period, plus up to one cleanup interval of checks waiting for the next run;
+  - that stored history covers the retention period plus the checks waiting for the next run. That is at most about two cleanup intervals more, and more if runs are skipped or fail;
   - that the average response time covers the stored checks;
   - that a service whose checks have all expired is missing from the aggregated status until its next check;
   - that deleted rows may not shrink the database's disk use right away;
@@ -109,12 +119,15 @@ Documentation:
 
 ## Non-functional requirements
 
-- **RNF-1 (Responsiveness during cleanup):** measured locally with PostgreSQL 15 in a container. The starting table holds 1,000,000 expired checks and 100,000 retained checks over 10 services, all 10 active and checked every 10 s. During a cleanup run with default settings:
-  - a client sends `GET /health` and `GET /api/v1/status` once a second each, and each endpoint's 95th percentile response time is under 1 s;
-  - no service's stored checks have a gap longer than twice its interval.
-- **RNF-2 (Cleanup throughput):** in the same setup, the run deletes the 1,000,000 expired checks within 10 minutes, possibly over several runs if a run stops early. The plan records the time and the batch count.
+- **RNF-1 (Responsiveness during cleanup):** measured locally with PostgreSQL 15 in a container.
+  - **Setup:** the starting table holds 1,000,000 expired checks and 100,000 retained checks over 10 services. All 10 are active, checked every 10 s, against a local stub that answers at once.
+  - **First, a baseline:** 2 minutes without cleanup.
+  - **Then a run with default settings:** a client sends `GET /health` and `GET /api/v1/status` once a second each, throughout the run and with at least 100 samples per endpoint.
+  - **Pass condition:** each endpoint's 95th percentile response time is under 1 s, and every scheduled check during the run is stored, with consecutive check times of each service within its interval ± 2 s.
+  - Both runs are recorded.
+- **RNF-2 (Cleanup throughput):** in the same setup, one run with default settings deletes the 1,000,000 expired checks within 10 minutes. The plan records the time and the batch count.
 - **RNF-3 (Concurrency safety), verified on PostgreSQL by repeated tests (the plan sets the repetitions):**
-  - a cleanup run alongside scheduled checks, service deletions and a demo reset: none of them fails or deadlocks;
+  - a cleanup run alongside scheduled checks, service deletions and a demo reset: no check, deletion or reset fails because of the cleanup. A cleanup batch that loses a lock conflict fails under RF-11 and is retried at the next run;
   - two processes starting a cleanup at the same time: one runs and one skips.
 - **RNF-4 (No regression):** all existing tests pass unchanged in what they assert. The API schema document is identical. Required checks stay green, and coverage stays at or above the floor.
 - **RNF-5 (Tested logic):** these are pure rules, tested first with an injected clock:
@@ -130,20 +143,22 @@ Documentation:
 ## Edge cases
 
 - **First start on an existing database** with years of checks: runs delete them over one or more intervals (RF-9), and requests and checks keep working (RNF-1). If the process stops, the next start continues.
-- **The application was stopped for longer than the retention period:** the start-up run deletes all of a service's checks, and the service is missing from the aggregated status until its next check (owner decision). A service's check interval is at most one day (86,400 s), which is never longer than the shortest period. So a running service always has a check within the period.
+- **The application was stopped for longer than the retention period:** the start-up run deletes all of a service's checks, and the service is missing from the aggregated status until its next check (owner decision).
+- **A running service:** its check interval is at most one day (86,400 s), and the shortest period is `FAIL_THRESHOLD` + 1 days. So while the application runs, each service keeps more than `FAIL_THRESHOLD` stored checks, apart from service start-up and restarts. A restart can postpone a service's next check by up to one interval.
 - **The retention period is shortened:** the next start's first run deletes the newly expired checks. If it is lengthened, checks already deleted don't come back.
-- **A run reaches its time budget:** it ends as "stopped early" (RF-9), and the next run continues. Repeated "stopped early" lines tell the operator that the backlog is larger than one interval's capacity.
-- **A batch hangs on a lock or a stalled connection:** the statement timeout ends it on PostgreSQL. The run fails (RF-11), and the next run starts normally.
+- **A run reaches its time budget:** it ends as "stopped early" (RF-9), and the next run continues one interval later. Repeated "stopped early" lines tell the operator that the backlog is larger than one interval's capacity. A statement timeout as long as the shortest interval (300 s) lets one batch use a whole budget. That combination is allowed and documented.
+- **A batch hangs on a lock or a stalled connection:** the statement timeout ends it on PostgreSQL. The run fails (RF-11), and the next run starts normally. On SQLite there is no statement timeout, so a hang isn't bounded. SQLite is for tests and local development only.
 - **The application sleeps (public demo):** no run happens while it sleeps. A wake is a new start, so RF-3's run catches up.
 - **A check is stored during a cleanup run:** it is newer than the run's cutoff, so it is kept.
 - **The application and database clocks differ:** a check is expired only by the application's clock, so the period is exact up to the difference (RF-17). A check time in the future is kept until the cutoff passes it.
 - **The clock moves backwards:** the cutoff moves back with it, and fewer checks are expired. If it moves forwards, more checks become expired. There is no guard: the cutoff always follows the application's clock.
 - **A service is deleted while a run deletes its checks:** both succeed (RNF-3).
-- **A demo reset becomes due during a run:** the run waits between batches until the reset ends (RF-10). Both succeed.
-- **Demo mode on:** only the process holding the demo lock serves (spec 003d), so only it runs cleanups. If the lock is lost, the process exits, and the committed batches stay deleted.
+- **A demo reset becomes due during a run:** the reset waits for the batch in progress, and the run waits between batches until the reset ends (RF-10). Both succeed.
+- **Demo mode on:** only the process holding the demo lock serves (spec 003d), so only it runs cleanups. If the lock is lost, no further batch starts and the process exits (RF-12). The committed batches stay deleted.
+- **Several workers with demo mode off:** each worker's start-up run is due at the same time. One runs and the others log a skip line (RF-8). Their later runs drift apart.
 - **Started without migrations** (for example, the development command): if the metrics table doesn't exist, the run fails (RF-11). The next run retries.
-- **SQLite (the default test database):** it has no statement timeout. RF-1's statement timeout applies on PostgreSQL only.
-- **A retention period of 1 day:** the 24-hour uptime window never reaches before the cutoff of the last run, so uptime uses the same checks as today.
+- **SQLite (the default test database):** it has no statement timeout, so RF-1's statement timeout applies on PostgreSQL only. It stores the database-set check time to the second, so the exact-cutoff boundary is tested on PostgreSQL.
+- **The 24-hour uptime window:** the shortest period is longer than a day, so uptime uses the same checks as today. The average response time covers the stored checks, which can include up to about two cleanup intervals beyond the period (RF-17).
 - **Paging the metrics endpoint during a run:** only checks before the cutoff disappear. Pages of newer checks are unaffected, and `total` may shrink between pages.
 
 ## Out of scope
@@ -158,17 +173,18 @@ Documentation:
 
 ## Completion criteria
 
-1. Every setting works with its default. Each invalid value refuses start-up with the RF-2 message, and the tests show it.
+1. Every setting works with its default. Each invalid value refuses start-up with the RF-2 message, and so does a retention shorter than `FAIL_THRESHOLD` + 1 days. The tests show both.
 2. Tests with an injected clock show that a run deletes exactly the expired checks of every kind of service, and keeps a check exactly at the cutoff. The same is shown on PostgreSQL.
 3. Tests show:
    - the start-up run, with serving not waiting for it;
-   - the fixed-rate periodic run;
-   - the skip while another run is active;
+   - the fixed-delay periodic run;
+   - the skip while another process's run is active, on PostgreSQL;
+   - checks and demo jobs running on time while a cleanup is blocked (RF-7);
    - the time budget;
-   - the stop between batches when the application stops;
-   - the wait during a demo reset;
+   - no new batch after a stop signal or a demo-lock loss;
+   - the wait during a demo reset, and the reset waiting for a batch in progress;
    - a failing batch (including a statement timeout on PostgreSQL) logged without its message, with the next run still starting.
-4. The RF-13 line appears, exactly as the plan fixes it, for each outcome and for a run that deleted nothing.
+4. The RF-13 start line, and the end line exactly as the plan fixes it, appear for each outcome and for a run that deleted nothing.
 5. RNF-1 and RNF-2 are measured as defined, and the figures are recorded in `validation.md`.
 6. RNF-3's concurrency tests pass on PostgreSQL.
 7. The API schema document is unchanged, and all required checks are green.
