@@ -8,7 +8,7 @@ How the public demo runs, how it is set up, deployed, rolled back and checked. S
 
 | Piece | Where | Notes |
 |---|---|---|
-| API | Render free web service `service-monitoring-api-demo`, region Virginia, image-backed | 0.1 CPU, 512 MB; sleeps after 15 minutes without requests and wakes on the next one |
+| API | Render free web service `service-monitoring-api-demo`, region Virginia, image-backed | 0.15 CPU, 512 MB (as Render's dashboard shows; no memory or CPU graphs on the free plan); sleeps after 15 minutes without requests and wakes on the next one |
 | Image | `ghcr.io/pedrofloresdev/service-monitoring-api:<sha>` (public), plus `:latest` | built by `.github/workflows/deploy.yml` for each deployed commit |
 | Database | Neon free, project for the demo, AWS us-east-1, PostgreSQL 15, direct endpoint | scale-to-zero after 5 minutes idle; 100 CU-hours and 1 GB per month |
 | Deploy trigger | `.github/workflows/deploy.yml` | after CI passes on `master`, or run by hand |
