@@ -76,3 +76,21 @@ None. Merge PR #9 (owner).
 | RF-6a, idle session timeout | PASS | `tests/test_demo_lock_rules.py`: three heartbeats in ms, and the option is in `connect_kwargs` after the URL's own options. PostgreSQL: `test_idle_session_timeout_applied_to_lock_session` (`6s` with heartbeat 2) and `test_a_silent_holder_loses_the_lock_within_three_heartbeats` (heartbeat 1, acquired between 2.5 and 6 s), mutation-checked: without the option, the second connection doesn't get the lock in 10 s. 44 PostgreSQL tests pass. |
 | RF-6a, manual Neon check (scratch project) | PASS | The real start command on Neon, traffic to port 5432 dropped with iptables: the app logged the lost lock after 5 s, and a second connection acquired the lock 20.8 s after it started waiting, about 23 s after the drop. Before the change, the same test kept the lock for more than 21 minutes. |
 | RF-10 additions | PASS | `docs/architecture.md` §8 (steps 4 and 7, the responder section, the silent-client paragraph, the refusal message, deploys on start-first platforms, PostgreSQL 14 or later); README "One process only". |
+
+## Re-validation after amendment 1 (2026-11-30)
+
+**Verdict: SPEC FULFILLED, including amendment 1** (RF-5a, RF-6a, RF-10 additions). `/sdd-validate` by the reviewer subagent on `master` at `52343d5`, with no file changed.
+- Gates: `ruff`, `format` and `mypy` clean. `pytest`: 1079 passed, coverage 98.07%; `app/services/waiting_responder.py` at 100%.
+- Not run in this session: the PostgreSQL tests and `schema_check` (Docker isn't installed here). For a real database, RF-5, RF-5a's real-process parts, RF-6a and RF-7 rest on the recorded evidence above (44 postgres tests) and on spec 004's live measurements. On Render, the start-first handover took 4 s of responder answers, then about 4 s of 502. On Neon, a silent holder's lock was freed in about 23 s (`specs/004-demo-deploy/plan.md` §0 and `validation.md`).
+- Earlier requirements still hold after the amendment:
+  - the start order (`test_steps_in_order_with_demo_options`);
+  - a stop signal with the responder up exits 0;
+  - the responder logs nothing;
+  - the responder is stopped on every exit path, including a server failure;
+  - a port in use is refused before the lock;
+  - no responder with demo mode off.
+- Docs consistent: `docs/architecture.md` §8, `docs/deployment.md` §4, the `AGENTS.md` Run line, README and the `Dockerfile` CMD and HEALTHCHECK.
+- Non-blocking findings, accepted (no change):
+  1. Re-run the PostgreSQL tests with `docker compose up -d db` before any further change to the lock code.
+  2. In `tests/postgres/test_demo_lock.py`, every `Holder` uses the default port 8000 for its real responder, so the tests depend on that port being free. No real-process test probes `/health` during a lock wait (unit tests and the manual compose check cover it).
+  3. The real `WaitingResponder.stop()` time under a stop signal is asserted only by the real-process PostgreSQL test, not by the default suite (`stop()` joins with a 2 s timeout and polls every 0.1 s).
