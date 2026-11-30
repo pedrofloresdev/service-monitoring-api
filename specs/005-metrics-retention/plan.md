@@ -1,5 +1,6 @@
 # Plan - 005 Metrics retention
 
+Status: approved (2026-11-30)
 Spec: `specs/005-metrics-retention/spec.md` (approved 2026-11-30). No code is written in this phase.
 
 ## 0. Measured before deciding (2026-11-30)
