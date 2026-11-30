@@ -1,6 +1,6 @@
 # Spec 004 - Public demo deployment
 
-Status: approved
+Status: implemented (2026-11-30; evidence in `validation.md`)
 
 ## Context and goal
 

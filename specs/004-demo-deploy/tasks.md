@@ -109,7 +109,7 @@ Spec: [spec.md](spec.md). Plan: [plan.md](plan.md). One task at a time, each com
   - Run plan §3.3 steps 1 to 9 with `tools/live_checks`, recording each command and its output in `validation.md`. Step 8's reset wake needs a day boundary, and step 9 is the rollback with the owner's OK.
   - Done when every completion criterion except the disruptive check, the credential search and the README link has a recorded PASS, or a FAIL raised with the owner. That covers the first deploy, transport, seeds, latency, client identification from two networks (plus IPv6 if served), 30 minutes without a restart, three normal wakes plus one with a reset, and the rollback and redeploy. Wake times within 60 s, and within 120 s with a reset.
 
-- [ ] **T9. Disruptive check, credential search, publication.** RF-11, RF-16, RF-19, RF-22, RF-23, RNF-1, RNF-6
+- [x] **T9. Disruptive check, credential search, publication.** RF-11, RF-16, RF-19, RF-22, RF-23, RNF-1, RNF-6
   - **Owner:** OK at the time, then plan §3.3 step 10: the invalid `DEMO_RATE_GENERAL_LIMIT` set in the dashboard, which redeploys. Record the new instance's exit status 1, its restarts with backoff, the failed deploy, the old instance still serving, and the recovery once the setting is restored.
   - Step 11: the credential search over the repository history, README, downloaded Actions logs and Render logs. **Owner** supplies the values to search for, on their own machine.
   - Recheck RNF-1 use (Render hours, Neon CU-hours and storage) and RNF-6 memory in Render's metrics.
