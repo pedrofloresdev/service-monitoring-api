@@ -85,7 +85,7 @@ Rules for every task:
 
     All quality checks green.
 
-- [ ] **T8. Measurement tool.** `tools/retention_bench.py` with unit tests for its pure helpers (plan §10). RNF-1, RNF-2
+- [x] **T8. Measurement tool.** `tools/retention_bench.py` with unit tests for its pure helpers (plan §10). RNF-1, RNF-2
   - Done when:
     - the helper tests pass (p95, gap analysis against interval ± 2 s);
     - `--help` documents the steps;
