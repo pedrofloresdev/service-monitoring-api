@@ -1,6 +1,6 @@
 # Validation - 005 Metrics retention
 
-**Verdict: IN PROGRESS** (2026-12-01). The first `/sdd-validate` found one blocking defect (finding 1 below). It is fixed on `bugfix/005-cleanup-count` together with four non-blocking findings, and waits for re-validation.
+**Verdict: PASS** (2026-12-01, after re-validation). The first `/sdd-validate` found one blocking defect. It was fixed in `d6018f1` (PR #19, CI green) together with four non-blocking findings. The re-validation confirmed all seven findings resolved, found no new blocking issue, and re-ran every check: `pytest` 1184 passed, `pytest -m postgres` 73 passed, `schema_check` clean.
 
 Branch `feature/005-metrics-retention`. Implementation commits:
 
@@ -88,4 +88,13 @@ Each new test failed before its fix. Local checks after the fixes:
 - `pytest`: 1184 passed, coverage 97.4%;
 - `pytest -m postgres`: 73 passed;
 - `schema_check`: no differences.
+
+## Re-validation (2026-12-01)
+
+The reviewer re-ran every check on `d6018f1` and confirmed each finding resolved:
+- a skipped run never unlocks a lock it doesn't hold;
+- a failed claim attempt is released, or its connection is discarded;
+- the reset releases the turn even if opening the gate fails.
+
+The RF and RNF results are unchanged from the first validation, and RF-13 is now correct for failed runs. Optional note, applied: the worker module's docstring states the one-lifespan-per-process assumption behind the process-wide stop.
 

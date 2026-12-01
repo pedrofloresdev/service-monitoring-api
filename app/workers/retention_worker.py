@@ -3,6 +3,11 @@
 It runs once when started, then again one cleanup interval after each run ends (fixed
 delay). It doesn't use the check scheduler's or the demo scheduler's workers. A stop never
 waits for it, and as a daemon thread it never keeps the process alive.
+
+A stop lasts for the rest of the process, so a worker started after a demo-lock loss never
+runs. That assumes one application lifespan per process, which holds for `python -m
+app.serve` and for every uvicorn worker or reload (each is a new process). Tests that start
+several workers call `reset_for_tests()`.
 """
 
 from __future__ import annotations
