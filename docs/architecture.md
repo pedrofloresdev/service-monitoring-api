@@ -52,7 +52,8 @@ flowchart LR
 
 - **Process start**: the API is started with `python -m app.serve`, which runs the migrations and then the server (§8).
 - **Startup** (FastAPI `lifespan`): `start_scheduler()` opens its own `SessionLocal()`, loads every active service, adds one interval job per service (`trigger="interval"`, `seconds=check_interval`, `replace_existing=True`), closes the session and starts the `BackgroundScheduler`. The first check of a job runs one interval after it is scheduled (seeded demo services also get an immediate first check, §7). Request schedule changes and the reconciliation after a demo reset take turns on one lock (§9).
-- **Shutdown**: `stop_scheduler()` shuts the scheduler down without waiting for running jobs.
+- **Startup, last step:** `start_cleanup_worker()` starts the metrics-cleanup thread, whose first run happens in the background (§13).
+- **Shutdown**: `stop_cleanup_worker()` first (no further cleanup batch), then `stop_scheduler()` shuts the scheduler down without waiting for running jobs.
 - **CRUD keeps jobs in sync** (`app/api/v1/services.py`):
 
 | Request | Scheduler effect |
@@ -111,7 +112,7 @@ Each job runs in a scheduler background thread, so it opens and closes its **own
 
 1. A service with **no metrics yet is left out** of the response and is not counted in `total_services`.
 2. **UP / DOWN**: `get_consecutive_failures` reads the latest `FAIL_THRESHOLD` metrics (newest first) and counts DOWN metrics until the first UP. The service is **DOWN** if that count reaches `FAIL_THRESHOLD` (that is, the last `FAIL_THRESHOLD` checks all failed), otherwise **UP**. One successful check makes it UP again.
-3. **Average response time**: SQL `AVG(response_time_ms)` over **all** of the service's metrics (null values from failed checks are ignored), rounded to 2 decimals; `0.0` when there is no value.
+3. **Average response time**: SQL `AVG(response_time_ms)` over **all** of the service's stored metrics, which since spec 005 means the retention period (§13) (null values from failed checks are ignored), rounded to 2 decimals; `0.0` when there is no value.
 4. **24h uptime**: metrics with `checked_at` in the last 24 hours (UTC); `UP count / total × 100`, rounded to 2 decimals; `0.0` when there are none.
 5. `up` and `down` count the included services by derived status; `total_services` is the number of included services.
 
@@ -125,6 +126,7 @@ Metrics for a single service are also exposed through `GET /api/v1/metrics/servi
 | `FAIL_THRESHOLD` | `3` | UP/DOWN rule (§4) |
 | `CHECK_TIMEOUT_SECONDS` | `10` | Per-read/write timeout of a check, and the connect budget shared by all its connection attempts (§3, §6) |
 | `RESOLUTION_TIMEOUT_SECONDS` | `2` | Deadline for resolving a service hostname, IPv4 and IPv6 together, on create/update and before every check (§6). Decimal, `> 0` and `<= 30`; an invalid value stops the app at startup. |
+| `METRICS_RETENTION_DAYS`, `METRICS_CLEANUP_*` | see §13 | Metrics retention (§13) |
 
 **Known gap:** the default check interval (60 seconds) is a fixed value in the request schema and the ORM model, not a setting. Each service can still set its own `check_interval` (10–86400 seconds).
 
@@ -513,3 +515,50 @@ flowchart LR
   - there are no backups and no monitoring;
   - a seed removed from the list can't be retired while demo mode is on (a known gap; the stop-gap is pausing the demo);
   - the trusted proxy hop count (3 on Render) is a measured fact about the platform. If Render changes its proxy chain, it must be re-measured (`docs/deployment.md` §10).
+- **Metrics retention (spec 005)** deletes checks by age only, so figures cover the retention period, and a service whose checks have all expired is missing from the status until its next check. The status query still averages every stored check of each service, which dominates its cost on large tables (measured p95 844 ms at 1.1 M rows before cleanup). Retention bounds that cost, but doesn't change the query.
+
+## 13. Metrics retention (spec 005)
+
+**What:** checks older than `METRICS_RETENTION_DAYS` are deleted automatically, in batches, by a thread of its own. The constitution lists this as an approved exception to principle 1.
+
+| Setting | Default | Allowed values |
+|---|---|---|
+| `METRICS_RETENTION_DAYS` | 30 | whole number, `FAIL_THRESHOLD` + 1 to 3650 |
+| `METRICS_CLEANUP_INTERVAL_MINUTES` | 60 | whole number, 5 to 1440: from the end of a run to the next, and a run's time budget |
+| `METRICS_CLEANUP_BATCH_SIZE` | 1000 | whole number, 100 to 100000 |
+| `METRICS_CLEANUP_BATCH_PAUSE_SECONDS` | 0.1 | decimal, 0 to 10 |
+| `METRICS_CLEANUP_STATEMENT_TIMEOUT_SECONDS` | 30 | whole number, 1 to 300 (PostgreSQL only) |
+
+- **The minimum retention:** a check interval is at most one day. With `FAIL_THRESHOLD` + 1 days, every active service therefore keeps at least `FAIL_THRESHOLD` checks, so UP/DOWN (§4) never runs short of data.
+
+**Worker** (`app/workers/retention_worker.py`):
+- It is a daemon thread named `metrics-cleanup`, started as the lifespan's last step in both modes. It doesn't use the check scheduler's or the demo scheduler's workers.
+- It runs once at startup, then waits one interval after each run ends (fixed delay), so runs in one process never overlap.
+- **Stop sources:** its own event (lifespan shutdown), `runtime.stopping` (the stop signal; `wrap_stop_signals` is now installed in both modes), and the demo lock's lost callback.
+- A stop never waits for the thread, and a daemon thread never keeps the process alive.
+
+**One run** (`app/services/retention.py`, rules in `retention_rules.py`):
+1. It opens one pooled connection for the whole run. On PostgreSQL it takes `pg_try_advisory_lock(lock_key("metrics-cleanup", <database>))` on that session. If another process holds it, the run logs `Metrics cleanup skipped: another process is running one` and ends. The lock ends with the session, so a dead process never blocks later runs. It needs a direct (non-pooled) endpoint.
+2. The cutoff is the application's UTC time minus the period, fixed for the run. The run logs `Metrics cleanup started: cutoff=…` before deleting anything.
+3. Batches follow, until a batch deletes fewer than the batch size:
+   - each one is `DELETE … WHERE id IN (SELECT id … WHERE checked_at < :cutoff ORDER BY checked_at LIMIT :n FOR UPDATE SKIP LOCKED)` in its own transaction, with `SET LOCAL statement_timeout` on PostgreSQL;
+   - it uses the existing `checked_at` index (about 8 ms per 1,000 rows measured);
+   - `SKIP LOCKED` means a batch never waits for rows that a service deletion or a demo reset holds, so it can't deadlock with them. Those rows go at the next run.
+4. Between batches:
+   - the run checks the stop sources and its time budget (one interval);
+   - it waits while a demo reset holds `batch_turn`;
+   - after a full batch, it pauses.
+5. The end line is `Metrics cleanup <completed|stopped early|stopped|failed>: deleted=<n> cutoff=<UTC> duration=<s>s`, with ` error=<type>` at WARNING for a failure. The error's message is never logged, because it can contain a host or a connection string.
+
+**The demo reset** (§9) takes `batch_turn` before closing the write gate and holds it until it ends. A batch in progress delays the reset by at most one batch, which the statement timeout bounds, and this wait comes before the reset's own time limit. With no cleanup running, the reset is unchanged.
+
+**Measured** (plan §0, a local PostgreSQL 15 with 1 M expired and 100 k retained checks across 10 services):
+- defaults delete 1 M checks in 114 s;
+- status p95 is 737 ms during the cleanup, against 844 ms before;
+- checks stay on schedule.
+
+**Limits:**
+- The cutoff follows the application's clock and check times the database's, so the period is exact only up to their difference.
+- Deleted rows free space for reuse, but the database file may not shrink.
+- On SQLite (tests and local development) there is no cross-process lock and no statement timeout.
+

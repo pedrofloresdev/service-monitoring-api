@@ -73,7 +73,7 @@ Rules for every task:
     - in `tests/test_demo_reset.py`, a reset waiting for `batch_turn` held by a fake batch before it closes the gate, and running unchanged when it's free;
     - every existing test passing unchanged in what it asserts, the OpenAPI snapshot unchanged, the postgres suite green, and all quality checks green.
 
-- [ ] **T7. Documentation.** README (Configuration, API notes), `docs/architecture.md` (new §13, a §12 trade-off, and the §2 lifecycle line), following RF-17. RF-17
+- [x] **T7. Documentation.** README (Configuration, API notes), `docs/architecture.md` (new §13, a §12 trade-off, and the §2 lifecycle line), following RF-17. RF-17
   - Done when the docs cover every RF-17 bullet:
     - the settings, defaults and ranges;
     - history as the period plus up to about two cleanup intervals;
