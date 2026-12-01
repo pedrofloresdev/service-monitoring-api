@@ -12,7 +12,7 @@ import logging
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from sqlalchemy import Connection, Engine, delete, select, text
@@ -102,33 +102,50 @@ def run_cleanup(
 ) -> RunResult | None:
     """Run once. Returns None for a skipped run (another process holds the claim)."""
     started = monotonic()
-    deleted = 0
+    progress = _Progress()
     cut: datetime | None = None
     outcome = Outcome.FAILED
     error: str | None = None
     try:
         with engine.connect() as conn:
             postgres = conn.dialect.name == "postgresql"
-            if postgres and not try_claim(conn):
-                logger.info(SKIP_LINE)
-                return None
+            claimed = False
             try:
+                if postgres:
+                    claimed = True  # from here on the session may hold it: always release
+                    if not try_claim(conn):
+                        claimed = False
+                        logger.info(SKIP_LINE)
+                        return None
                 cut = cutoff(clock(), config.retention_days)
                 logger.info(start_line(cut))  # RF-13: before any deletion
-                outcome, deleted = _batches(
-                    conn, config, cut, postgres, started, monotonic, stopped, wait, turn
+                outcome = _batches(
+                    conn, config, cut, postgres, started, monotonic, stopped, wait, turn, progress
                 )
             finally:
-                if postgres:
+                if claimed:
                     _release(conn)
     except Exception as exc:  # RF-11: any error ends this run only
         outcome, error = Outcome.FAILED, type(exc).__name__
     if cut is None:  # failed before the start line: report the cutoff it would have used
-        cut = cutoff(clock(), config.retention_days)
-    result = RunResult(outcome, deleted, cut, monotonic() - started, error)
+        cut = _fallback_cutoff(clock, config.retention_days)
+    # RF-13: every committed batch counts, even when a later one failed.
+    result = RunResult(outcome, progress.deleted, cut, monotonic() - started, error)
     level, line = end_line(result)
     logger.log(level, line)
     return result
+
+
+@dataclass
+class _Progress:
+    deleted: int = 0
+
+
+def _fallback_cutoff(clock: Callable[[], datetime], days: int) -> datetime:
+    try:
+        return cutoff(clock(), days)
+    except Exception:  # the injected clock itself failed: use the system's UTC time
+        return cutoff(datetime.now(UTC), days)
 
 
 def _batches(
@@ -141,17 +158,16 @@ def _batches(
     stopped: Callable[[], bool],
     wait: Callable[[float], bool],
     turn: Turn,
-) -> tuple[Outcome, int]:
-    deleted = 0
-
+    progress: _Progress,
+) -> Outcome:
     def over_budget() -> bool:
         return budget_exhausted(started, monotonic(), config.interval_seconds)
 
     while True:
         if stopped():
-            return Outcome.STOPPED, deleted
+            return Outcome.STOPPED
         if over_budget():
-            return Outcome.STOPPED_EARLY, deleted
+            return Outcome.STOPPED_EARLY
         if not turn.acquire(timeout=TURN_SLICE_SECONDS):  # a demo reset is running (RF-10)
             continue
         try:
@@ -162,11 +178,11 @@ def _batches(
                 count = delete_batch(conn, cut, config.batch_size)
         finally:
             turn.release()
-        deleted += count
+        progress.deleted += count  # committed
         if count < config.batch_size:
-            return Outcome.COMPLETED, deleted
+            return Outcome.COMPLETED
         if wait(config.pause_seconds):
-            return Outcome.STOPPED, deleted
+            return Outcome.STOPPED
 
 
 def _release(conn: Connection) -> None:

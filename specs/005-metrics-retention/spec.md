@@ -1,6 +1,6 @@
 # Spec 005 - Metrics retention
 
-Status: implemented (2026-12-01; evidence in `validation.md`)
+Status: approved (2026-11-30, after three `/sdd-clarify` passes)
 
 ## Context and goal
 

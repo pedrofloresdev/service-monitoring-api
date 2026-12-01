@@ -20,9 +20,11 @@ Wait = Callable[[float], bool]
 @pytest.fixture(autouse=True)
 def clean() -> Iterator[None]:
     runtime.stopping.clear()
+    retention_worker.reset_for_tests()
     yield
     stop_cleanup_worker()
     runtime.stopping.clear()
+    retention_worker.reset_for_tests()
 
 
 def join() -> None:
@@ -165,3 +167,21 @@ def test_default_run_uses_the_engine_and_settings(monkeypatch: pytest.MonkeyPatc
     assert call["engine"] is engine
     assert call["config"].interval_seconds == 3600.0
     assert {"clock", "monotonic", "stopped", "wait"} <= call.keys()
+
+
+def test_a_worker_started_after_a_stop_never_runs() -> None:
+    """Finding 4: the demo lock was lost before the lifespan started the worker."""
+    stop_cleanup_worker()  # the lock-lost callback, with no worker yet
+    ran: list[str] = []
+    start_cleanup_worker(run_once=lambda s, w: ran.append("run"), interval=3600)
+    join()
+    assert ran == []
+
+
+def test_starting_again_stops_the_previous_worker() -> None:
+    release = threading.Event()
+    start_cleanup_worker(run_once=lambda s, w: release.wait(5), interval=3600)
+    first = retention_worker.current()
+    start_cleanup_worker(run_once=lambda s, w: None, interval=3600)
+    assert first is not None and first.stopped()
+    release.set()

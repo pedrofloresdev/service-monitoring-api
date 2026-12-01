@@ -85,12 +85,12 @@ def count(engine: Engine) -> int:
         return int(db.scalar(select(func.count()).select_from(Metric)) or 0)
 
 
-def run(engine: Engine, cfg: CleanupConfig, clock: Clock, **kwargs: Any) -> Any:
+def run(engine: Engine, cfg: CleanupConfig, mono: Clock, **kwargs: Any) -> Any:
     options: dict[str, Any] = {
         "clock": lambda: NOW,
-        "monotonic": clock,
+        "monotonic": mono,
         "stopped": lambda: False,
-        "wait": clock.wait,
+        "wait": mono.wait,
     }
     return run_cleanup(engine, cfg, **{**options, **kwargs})
 
@@ -310,3 +310,41 @@ def test_sqlite_has_no_claim(engine: Engine) -> None:
         mp.setattr(retention, "try_claim", claim)
         result = run(engine, config(), Clock())
     assert result is not None and calls == []
+
+
+class TestReviewFixes:
+    """Findings from /sdd-validate 005 (2026-12-01)."""
+
+    def test_a_failure_after_committed_batches_reports_them(
+        self, engine: Engine, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        ids = add_services(engine)
+        add_checks(engine, ids["active"], [CUT - timedelta(minutes=m + 1) for m in range(500)])
+        calls: list[int] = []
+        real = retention.delete_batch
+
+        def third_fails(*args: Any) -> int:
+            calls.append(1)
+            if len(calls) == 3:
+                raise OperationalError("DELETE", {}, Exception("canceling statement"))
+            return real(*args)
+
+        with pytest.MonkeyPatch.context() as mp, caplog.at_level(logging.INFO):
+            mp.setattr(retention, "delete_batch", third_fails)
+            result = run(engine, config(batch_size=100), Clock())
+        assert result.outcome is Outcome.FAILED and result.deleted == 200
+        assert messages(caplog)[-1][1].startswith("Metrics cleanup failed: deleted=200 ")
+        assert count(engine) == 300  # the committed batches stay deleted (RF-5)
+
+    def test_a_failing_clock_still_logs_an_end_line_with_the_type_only(
+        self, engine: Engine, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        def broken_clock() -> datetime:
+            raise RuntimeError(SECRET)
+
+        with caplog.at_level(logging.INFO):
+            result = run(engine, config(), Clock(), clock=broken_clock)
+        assert result.outcome is Outcome.FAILED and result.error_type == "RuntimeError"
+        [(level, line)] = messages(caplog)
+        assert level == logging.WARNING and line.endswith("error=RuntimeError")
+        assert all("hunter2" not in r.getMessage() for r in caplog.records)

@@ -1,6 +1,6 @@
 # Validation - 005 Metrics retention
 
-**Verdict: PASS** (2026-12-01). Every completion criterion and every RNF has evidence below. RNF-7 is an estimate, confirmed by the demo's empty run (0.9 s).
+**Verdict: IN PROGRESS** (2026-12-01). The first `/sdd-validate` found one blocking defect (finding 1 below). It is fixed on `bugfix/005-cleanup-count` together with four non-blocking findings, and waits for re-validation.
 
 Branch `feature/005-metrics-retention`. Implementation commits:
 
@@ -50,7 +50,7 @@ The services point at a loopback address, so URL safety (spec 002) ends each che
 | Baseline (retention 3650 days, nothing expired, 2 minutes) | 3 ms | 703 ms | 120 each |
 | During the start-up cleanup run (defaults) | 4 ms | 480 ms | 113 each |
 
-Run end line: `completed`, deleted=1000000, duration **112.4 s** (RNF-2: under 10 minutes). Every check stored during the run is within 10 s ± 2 s of the previous one for its service (RNF-1). Afterwards, 0 expired checks remained (100,230 stored).
+Run end line: `completed`, deleted=1000000, duration **112.4 s** (RNF-2: under 10 minutes). Batches: **1,001**. That is 1,000 full batches of 1,000, plus the final batch that found none, which ends a run (RF-5). The count is derived from the batch size and the end line, as the bench doesn't log batches. Every check stored during the run is within 10 s ± 2 s of the previous one for its service (RNF-1). Afterwards, 0 expired checks remained (100,230 stored).
 
 The plan's earlier simulation (plan §0) gave 113.7 s, with a status p95 of 737 ms during the run and 844 ms at baseline.
 
@@ -68,3 +68,24 @@ The plan's earlier simulation (plan §0) gave 113.7 s, with a status p95 of 737 
 
 - Without the claim release, `test_the_claim_is_released_after_a_run` fails. The first version of the test reused the same session and didn't catch it; it was fixed.
 - Without the statement timeout, `test_statement_timeout_fails_the_run_with_the_error_type` hangs instead of failing. That still detects the missing timeout, but not cleanly. The run was killed, and the temporary test database it left was dropped.
+
+## First `/sdd-validate` (2026-12-01): findings and fixes
+
+The reviewer re-ran every check (all green) and found:
+
+| # | Finding | Severity | Fix |
+|---|---|---|---|
+| 1 | A run that failed after committed batches logged `failed: deleted=0`, although those checks stayed deleted. The count only reached the end line on a normal return. This broke RF-13 and the principle 1 exception ("the number it deleted … whatever the outcome"). The tests only failed the first batch. | blocking | The count is kept in a progress object updated after each committed batch. New tests: `TestReviewFixes::test_a_failure_after_committed_batches_reports_them` (SQLite, third batch fails, `deleted=200`) and postgres `test_a_timeout_after_committed_batches_reports_them` (a real statement timeout on the third batch, `deleted=200`, 300 left). |
+| 2 | If the injected clock raised, the error escaped `run_cleanup` with no start or end line. The worker then logged its traceback, message included. | non-blocking | The fallback cutoff uses the system's UTC time when the clock fails. The run logs a failed end line with the type only. Test: `test_a_failing_clock_still_logs_an_end_line_with_the_type_only`. |
+| 3 | If something failed right after the claim was taken (for example its commit), the connection went back to the pool still holding the claim. | non-blocking | The claim is released in a `finally` from the moment it is attempted. Postgres test: `test_a_failure_right_after_the_claim_releases_it`. |
+| 4 | If the demo lock was lost before the lifespan started the worker, the lost callback found no worker, and the worker could later run batches. | non-blocking | `stop_cleanup_worker()` sets a process-wide stop that a later worker also honors. Test: `test_a_worker_started_after_a_stop_never_runs`. |
+| 5 | A second `start_cleanup_worker()` would orphan the first worker. | non-blocking | A module lock; starting again stops the previous worker. Test: `test_starting_again_stops_the_previous_worker`. |
+| 6 | In the reset, taking the batch turn and closing the gate were outside the `try`. | non-blocking | Both are inside it now, and the turn is released in a nested `finally` after the gate opens. Test: `test_the_turn_is_released_if_closing_the_gate_fails`. |
+| 7 | The RNF-2 batch count wasn't recorded, and the bench's checks stop at URL safety without making a real HTTP request. | non-blocking | Batch count added above (1,001). The stand-in is kept and stated: the bench measures the database and the API under cleanup, not the HTTP check path, which this spec doesn't change. |
+
+Each new test failed before its fix. Local checks after the fixes:
+- `ruff`, `format` and `mypy` clean;
+- `pytest`: 1184 passed, coverage 97.4%;
+- `pytest -m postgres`: 73 passed;
+- `schema_check`: no differences.
+

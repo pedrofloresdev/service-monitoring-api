@@ -641,3 +641,20 @@ class TestRetentionBatchTurn:
         h.on_lock_check = lambda: held.append(retention.batch_turn.locked())
         assert h.coordinator.check_due("poll").ok
         assert held == [True] and not retention.batch_turn.locked()
+
+
+def test_the_turn_is_released_if_closing_the_gate_fails(
+    factory: sessionmaker[Session], demo_data: dict[str, int]
+) -> None:
+    """Finding 6: taking the turn and closing the gate are inside the try."""
+    from app.services import retention
+
+    h = _harness(factory, last=None)
+
+    def broken_close() -> None:
+        raise RuntimeError("gate")
+
+    h.gate.close = broken_close  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError):
+        h.coordinator.check_due("poll")
+    assert not retention.batch_turn.locked()
