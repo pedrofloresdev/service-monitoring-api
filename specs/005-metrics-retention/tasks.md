@@ -47,7 +47,7 @@ Rules for every task:
     - the start line logged before the first delete;
     - all quality checks green.
 
-- [ ] **T4. The cleanup run on PostgreSQL.** Add the claim and the statement timeout, and write `tests/postgres/test_retention.py` (plan §10, PostgreSQL). RF-6, RF-8, RF-11, RNF-3
+- [x] **T4. The cleanup run on PostgreSQL.** Add the claim and the statement timeout, and write `tests/postgres/test_retention.py` (plan §10, PostgreSQL). RF-6, RF-8, RF-11, RNF-3
   - Done when the postgres tests pass:
     - the 1 µs boundary on each side;
     - a statement timeout of 1 s under `LOCK TABLE … ACCESS EXCLUSIVE` from another connection giving a failed run with the error type;
