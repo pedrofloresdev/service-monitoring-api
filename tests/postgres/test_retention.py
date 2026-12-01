@@ -253,3 +253,46 @@ def test_metrics_endpoint_after_a_cleanup_counts_stored_checks_only(engine: Engi
     with Session(engine) as db:
         page = get_service_metrics(sid, limit=100, offset=0, hours=8760, db=db)
     assert page.total == 3 and len(page.items) == 3
+
+
+def test_a_timeout_after_committed_batches_reports_them(engine: Engine, url: str) -> None:
+    """Finding 1 on PostgreSQL: the third batch hits the statement timeout."""
+    sid = service(engine, "midway")
+    checks(engine, sid, expired(500))
+    blocker = create_engine(url)
+    holder = blocker.connect()
+    pauses: list[float] = []
+
+    def wait(seconds: float) -> bool:
+        pauses.append(seconds)
+        if len(pauses) == 2:  # after two committed batches, lock the table
+            holder.execute(text("BEGIN"))
+            holder.execute(text("LOCK TABLE metrics IN ACCESS EXCLUSIVE MODE"))
+        return False
+
+    try:
+        result = run(engine, config(batch_size=100, statement_timeout_seconds=1), wait=wait)
+    finally:
+        holder.execute(text("ROLLBACK"))
+        holder.close()
+        blocker.dispose()
+    assert result.outcome is Outcome.FAILED and result.deleted == 200
+    assert len(stored(engine)) == 300
+
+
+def test_a_failure_right_after_the_claim_releases_it(engine: Engine, url: str) -> None:
+    """Finding 3: the claim is taken, then something fails before the batches."""
+    real = retention.try_claim
+
+    def claim_then_fail(conn: Any) -> bool:
+        real(conn)
+        raise RuntimeError("commit failed")
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(retention, "try_claim", claim_then_fail)
+        result = run(engine)
+    assert result.outcome is Outcome.FAILED
+    other = create_engine(url)
+    with other.connect() as conn:
+        assert try_claim(conn)  # not left held on the pooled connection
+    other.dispose()

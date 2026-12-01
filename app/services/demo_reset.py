@@ -246,8 +246,8 @@ class ResetCoordinator:
         # Spec 005 RF-10 (amends RF-8): wait for a metrics-cleanup batch in progress, which its
         # statement timeout bounds, before the timed part starts; no batch starts until the end.
         batch_turn.acquire()
-        self._gate.close()
         try:
+            self._gate.close()
             try:
                 wait = self.config.write_wait_seconds
                 if not self._gate.drain(wait):
@@ -294,8 +294,10 @@ class ResetCoordinator:
                     except Exception:
                         logger.exception("A demo-reset-committed callback failed")
         finally:
-            self._gate.open()
-            batch_turn.release()
+            try:
+                self._gate.open()
+            finally:
+                batch_turn.release()
         return Outcome(ran=True, ok=ok, first_check_ids=first_check_ids)
 
     def _try_reconcile(self, first_check_ids: list[int]) -> None:

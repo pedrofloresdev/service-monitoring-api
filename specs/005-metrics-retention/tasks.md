@@ -92,7 +92,7 @@ Rules for every task:
     - a dry run against a scratch PostgreSQL loads the dataset;
     - mypy and ruff are clean.
 
-- [ ] **T9. Measure, PR and validation.**
+- [x] **T9. Measure, PR and validation.**
   - Run the RNF-1 and RNF-2 measurement with the real app on a scratch PostgreSQL 15, and record the figures in `validation.md`.
   - **Owner:** OK to push and open the PR.
   - Get CI green. **Owner:** merge.
