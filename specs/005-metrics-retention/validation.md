@@ -1,6 +1,6 @@
 # Validation - 005 Metrics retention
 
-**Verdict: IN PROGRESS.** T1 to T8 are done and the measurements pass. CI is green on PR #17. Pending: the merge and the public demo's log after the deploy.
+**Verdict: PASS** (2026-12-01). Every completion criterion and every RNF has evidence below. RNF-7 is an estimate, confirmed by the demo's empty run (0.9 s).
 
 Branch `feature/005-metrics-retention`. Implementation commits:
 
@@ -37,7 +37,7 @@ Branch `feature/005-metrics-retention`. Implementation commits:
 | 6 | Concurrency on PostgreSQL | PASS | `test_cleanup_alongside_deletes_resets_and_checks`, 20 repetitions: no failure in the service deletion, the reset or the check inserts. The two-process skip is shown by `TestClaim`. |
 | 7 | API schema unchanged, CI green | PASS | Snapshot unchanged. PR #17, CI run 46545465683: `lint`, `format`, `typecheck`, `test` and `migrations` all pass (the last includes `schema_check` and the postgres suite). |
 | 8 | Docs and the constitution | PASS | README Configuration and its retention notes, `docs/architecture.md` §13, the §12 trade-off and the §2 lifecycle; `.env.example`; the constitution exception (`e1370e5`); the 003c amendment note. |
-| 9 | Demo log after the merge | PENDING | Needs the deploy and a Render log excerpt from the owner. |
+| 9 | Demo log after the merge | PASS | PR #17 merged as `bc313fe`. `deploy.yml` run 46549965553 succeeded, then `live_checks smoke`: OK. The owner's Render log excerpt (2026-12-01 01:02:40 UTC): `Metrics cleanup started: cutoff=2026-11-01T01:02:40Z`, then `Metrics cleanup completed: deleted=0 cutoff=2026-11-01T01:02:40Z duration=0.9s`. That is 0.4 s after the start line, and 0.9 s in total including the run's first connection to Neon. |
 
 ## RNF-1 and RNF-2 (T9 measurement)
 
