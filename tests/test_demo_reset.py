@@ -603,3 +603,41 @@ class TestAttributionOnReset:
         h.coordinator.on_committed.append(store.clear)
         assert not h.coordinator.check_due("poll").ok
         assert store.count("203.0.113.1") == 1
+
+
+class TestRetentionBatchTurn:
+    """Spec 005 RF-10, amending 003c RF-8: a reset waits for a cleanup batch in progress."""
+
+    def test_reset_waits_for_a_batch_before_closing_the_gate(
+        self, factory: sessionmaker[Session], demo_data: dict[str, int]
+    ) -> None:
+        import threading
+
+        from app.services import retention
+
+        h = _harness(factory, last=None)
+        assert retention.batch_turn.acquire(timeout=1)  # a batch is running
+        outcome: list[Any] = []
+        worker = threading.Thread(target=lambda: outcome.append(h.coordinator.check_due("poll")))
+        try:
+            worker.start()
+            worker.join(0.3)
+            assert worker.is_alive() and h.events == []  # nothing closed while waiting
+            assert h.coordinator.state == "running"
+        finally:
+            retention.batch_turn.release()  # the batch ends
+        worker.join(5)
+        assert outcome and outcome[0].ok
+        assert h.events == ["close", "drain 5", "reconcile", "committed", "open"]
+        assert not retention.batch_turn.locked()  # released after the reset
+
+    def test_the_reset_holds_the_turn_while_it_runs(
+        self, factory: sessionmaker[Session], demo_data: dict[str, int]
+    ) -> None:
+        from app.services import retention
+
+        h = _harness(factory, last=None)
+        held: list[bool] = []
+        h.on_lock_check = lambda: held.append(retention.batch_turn.locked())
+        assert h.coordinator.check_due("poll").ok
+        assert held == [True] and not retention.batch_turn.locked()

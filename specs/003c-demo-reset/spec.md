@@ -2,6 +2,10 @@
 
 Status: approved (2026-11-24, after five `/sdd-clarify` passes and a confirmation pass)
 
+## Amendment by spec 005 (2026-11-30): waiting for a retention batch
+
+Spec 005 (metrics retention) amends RF-8 only. A reset that becomes due while a metrics-cleanup batch is running waits for that batch to end before its maximum duration starts counting. The wait is bounded by spec 005's statement timeout (`METRICS_CLEANUP_STATEMENT_TIMEOUT_SECONDS`). The slot is still fixed when the reset starts (RF-4, RF-6). With no batch in progress the wait is zero. No other requirement changes.
+
 ## Context and goal
 Spec 003a adds demo mode: seeded services, protection and caps on visitor services. Nothing returns the demo to a known state, so after a few days it shows whatever visitors left behind.
 

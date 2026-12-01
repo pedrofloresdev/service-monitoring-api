@@ -36,6 +36,7 @@ A backend system that monitors publicly reachable HTTP services, tracks uptime, 
 - Stores response time (`Float` precision) and HTTP status per check
 - Time-range filtering (`?hours=24`) and `limit`/`offset` pagination on the metrics endpoint (newest first)
 - Uptime percentage calculated over the last 24 hours
+- Configurable retention: checks older than `METRICS_RETENTION_DAYS` (default 30) are deleted automatically in small batches, so storage stays bounded ([Configuration](#configuration))
 
 ### Full CRUD for Services
 
@@ -257,6 +258,21 @@ All settings are loaded from `.env` via `pydantic-settings`. `.env.example` list
 | `FAIL_THRESHOLD` | `3` | Consecutive failures before marking a service DOWN |
 | `CHECK_TIMEOUT_SECONDS` | `10` | HTTP request timeout per check |
 | `RESOLUTION_TIMEOUT_SECONDS` | `2` | Maximum time to resolve a service hostname (IPv4 and IPv6 together) on create/update and before every check; decimal, > 0 and <= 30 |
+| `METRICS_RETENTION_DAYS` | `30` | Days of stored checks kept; older checks are deleted automatically. At least `FAIL_THRESHOLD` + 1, at most 3650 |
+| `METRICS_CLEANUP_INTERVAL_MINUTES` | `60` | Minutes from the end of one cleanup run to the start of the next, and the longest a run keeps starting batches (5–1440) |
+| `METRICS_CLEANUP_BATCH_SIZE` | `1000` | Checks deleted per batch (100–100000) |
+| `METRICS_CLEANUP_BATCH_PAUSE_SECONDS` | `0.1` | Pause after each full batch; decimal, 0–10 |
+| `METRICS_CLEANUP_STATEMENT_TIMEOUT_SECONDS` | `30` | Longest time one batch may take on PostgreSQL (1–300) |
+
+Whole-number settings accept decimal digits only (`30`, not `30.0` or ` 30`). An invalid value stops the app at startup with an `Invalid settings` message naming the setting.
+
+**Metrics retention (spec 005).** A cleanup runs in the background once at startup, then one cleanup interval after each run ends. It deletes checks older than the retention period in small batches, so requests and checks keep working. Each run logs a start line with its cutoff, and an end line with the number deleted, its outcome and duration. A failure logs the error type only, and the next run retries. What this means for readers of the API:
+- **History covers the retention period**, plus the checks waiting for the next run: at most about two cleanup intervals more, or more if runs are skipped or fail.
+- **The average response time** in `GET /api/v1/status` covers the stored checks, not all history. The UP/DOWN rule and the 24-hour uptime work as before, because the shortest period is longer than a day and keeps more than `FAIL_THRESHOLD` checks per active service.
+- **A service whose checks have all expired** is missing from `GET /api/v1/status` until its next check. That happens, for example, after the app was stopped for longer than the period, and it is the same as a new service with no checks.
+- **Disk space** may not shrink right away. PostgreSQL reuses the freed space over time.
+- **The period is exact up to the difference between clocks.** The cutoff follows the application's clock, while check times are set by the database's clock.
+- **Several API processes on PostgreSQL** run one cleanup at a time, through a session lock. The others log a skip line. This needs a direct (non-pooled) PostgreSQL endpoint, like demo mode.
 
 The default `check_interval` for a new service (60 seconds) is fixed in code, not a setting; each service can set its own interval (10–86400 seconds).
 

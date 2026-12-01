@@ -139,6 +139,19 @@ def partial_dns(monkeypatch: pytest.MonkeyPatch) -> PartialDns:
     return install
 
 
+@pytest.fixture(autouse=True)
+def no_cleanup_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Spec 005: the app's lifespan never starts a real cleanup thread in tests.
+
+    Tests of the worker call `app.workers.retention_worker` directly; lifespan tests
+    replace these two again to record the order.
+    """
+    from app import main
+
+    monkeypatch.setattr(main, "start_cleanup_worker", lambda: None)
+    monkeypatch.setattr(main, "stop_cleanup_worker", lambda: None)
+
+
 # ---------------------------------------------------------------------------
 # DB fixtures
 # ---------------------------------------------------------------------------

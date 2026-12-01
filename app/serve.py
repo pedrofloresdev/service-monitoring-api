@@ -172,6 +172,13 @@ def stop_demo_jobs() -> None:
     scheduler.stop_scheduler()
 
 
+def stop_cleanup_worker() -> None:
+    """Called when the lock is lost: the metrics cleanup starts no further batch (005 RF-12)."""
+    from app.workers import retention_worker
+
+    retention_worker.stop_cleanup_worker()
+
+
 # -- the command --------------------------------------------------------------------------
 
 
@@ -262,6 +269,7 @@ def _demo(
             return 0
         runtime.set_demo_lock(lock)
         lock.add_lost_callback(stop_demo_jobs)
+        lock.add_lost_callback(stop_cleanup_worker)  # spec 005 RF-12: no batch after a loss
         lock.start_heartbeat()
         return _migrate_then_serve(
             database_url,
