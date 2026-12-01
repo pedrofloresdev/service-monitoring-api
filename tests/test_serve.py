@@ -308,6 +308,7 @@ class TestDemoModeOn:
         harness.main()
         assert runtime._demo_lock is harness.lock
         assert serve.stop_demo_jobs in harness.lock.callbacks
+        assert serve.stop_cleanup_worker in harness.lock.callbacks  # spec 005 RF-12
 
     def test_signal_handlers_are_restored_after_a_refusal(
         self, harness: Harness, monkeypatch: pytest.MonkeyPatch
@@ -539,3 +540,12 @@ class TestRunMigrations:
             command=_python("import time; time.sleep(30)"),
         )
         assert status != 0 and lock.callbacks == []
+
+
+def test_stop_cleanup_worker_stops_the_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.workers import retention_worker
+
+    calls: list[str] = []
+    monkeypatch.setattr(retention_worker, "stop_cleanup_worker", lambda: calls.append("stop"))
+    serve.stop_cleanup_worker()
+    assert calls == ["stop"]

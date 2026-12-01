@@ -21,6 +21,7 @@ from app.services.rate_limiter import RateLimiter
 from app.services.rate_middleware import RateLimitMiddleware
 from app.services.url_safety import UnsafeDestinationError
 from app.workers.demo_jobs import add_sweep_job, start_demo_jobs, stop_demo_jobs
+from app.workers.retention_worker import start_cleanup_worker, stop_cleanup_worker
 from app.workers.scheduler import start_scheduler, stop_scheduler
 
 logging.basicConfig(
@@ -64,7 +65,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         runtime.wrap_stop_signals()  # RF-13
     else:
         start_scheduler()
+        runtime.wrap_stop_signals()  # spec 005 RF-12: the cleanup stops at the stop signal
+    start_cleanup_worker()  # spec 005 RF-3: last, in the background; serving doesn't wait
     yield
+    stop_cleanup_worker()  # spec 005 RF-12: no further batch
     stop_demo_jobs()
     stop_scheduler()
     demo_reset.coordinator = None

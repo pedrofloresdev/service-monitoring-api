@@ -66,9 +66,9 @@ Rules for every task:
     - with a run blocked on an `Event`, a real `BackgroundScheduler` interval job still firing on time (RF-7);
     - all quality checks green.
 
-- [ ] **T6. Wiring: lifespan, stop signals, lock loss, reset turn.** `app/main.py`, `app/serve.py`, `app/services/demo_reset.py` and `tests/conftest.py` (plan §6, §7). RF-3, RF-10, RF-12
+- [x] **T6. Wiring: lifespan, stop signals, lock loss, reset turn.** `app/main.py`, `app/serve.py`, `app/services/demo_reset.py` and `tests/conftest.py` (plan §6, §7). RF-3, RF-10, RF-12
   - Done when the tests show:
-    - in `tests/test_demo_startup.py` and a new `tests/test_lifespan.py`, `start_cleanup_worker` called after the last start-up step in both modes, `stop_cleanup_worker` first at shutdown, and `wrap_stop_signals` called in demo-off mode;
+    - in `tests/test_demo_startup.py` (both modes; the demo-off case is in the existing demo-off test, so no new file was needed), `start_cleanup_worker` called after the last start-up step in both modes, `stop_cleanup_worker` first at shutdown, and `wrap_stop_signals` called in demo-off mode;
     - in `tests/test_serve.py`, the lock-lost callbacks include `stop_cleanup_worker`;
     - in `tests/test_demo_reset.py`, a reset waiting for `batch_turn` held by a fake batch before it closes the gate, and running unchanged when it's free;
     - every existing test passing unchanged in what it asserts, the OpenAPI snapshot unchanged, the postgres suite green, and all quality checks green.

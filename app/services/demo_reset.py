@@ -31,6 +31,7 @@ from app.services.demo_reset_rules import (
     next_reset_at,
 )
 from app.services.demo_seeding import apply_seed_plan
+from app.services.retention import batch_turn
 
 logger = logging.getLogger(__name__)
 
@@ -242,6 +243,9 @@ class ResetCoordinator:
         self.state = "running"
         first_check_ids: list[int] = []
         ok = False
+        # Spec 005 RF-10 (amends RF-8): wait for a metrics-cleanup batch in progress, which its
+        # statement timeout bounds, before the timed part starts; no batch starts until the end.
+        batch_turn.acquire()
         self._gate.close()
         try:
             try:
@@ -291,6 +295,7 @@ class ResetCoordinator:
                         logger.exception("A demo-reset-committed callback failed")
         finally:
             self._gate.open()
+            batch_turn.release()
         return Outcome(ran=True, ok=ok, first_check_ids=first_check_ids)
 
     def _try_reconcile(self, first_check_ids: list[int]) -> None:

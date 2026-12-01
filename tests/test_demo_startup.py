@@ -273,6 +273,8 @@ class TestLifespan:
         monkeypatch.setattr(main, "stop_demo_jobs", lambda: steps.append("stop_demo_jobs"))
         monkeypatch.setattr(main, "stop_scheduler", lambda: steps.append("stop_scheduler"))
         monkeypatch.setattr(runtime, "wrap_stop_signals", lambda: steps.append("wrap_signals"))
+        monkeypatch.setattr(main, "start_cleanup_worker", lambda: steps.append("start_cleanup"))
+        monkeypatch.setattr(main, "stop_cleanup_worker", lambda: steps.append("stop_cleanup"))
         monkeypatch.setattr(demo_settings, "demo_config", None)
         monkeypatch.setattr(demo_reset, "coordinator", None)
         monkeypatch.setattr(demo_gate, "gate", None)
@@ -300,6 +302,8 @@ class TestLifespan:
             "start_demo_jobs",
             "add_sweep_job 60",
             "wrap_signals",
+            "start_cleanup",  # spec 005 RF-3: the last start-up step
+            "stop_cleanup",  # spec 005 RF-12: the first shutdown step
             "stop_demo_jobs",
             "stop_scheduler",
         ]
@@ -326,11 +330,22 @@ class TestLifespan:
         monkeypatch.setattr(main, "start_demo_jobs", lambda c: steps.append("start_demo_jobs"))
         monkeypatch.setattr(main, "stop_demo_jobs", lambda: steps.append("stop_demo_jobs"))
         monkeypatch.setattr(main, "stop_scheduler", lambda: steps.append("stop_scheduler"))
+        monkeypatch.setattr(runtime, "wrap_stop_signals", lambda: steps.append("wrap_signals"))
+        monkeypatch.setattr(main, "start_cleanup_worker", lambda: steps.append("start_cleanup"))
+        monkeypatch.setattr(main, "stop_cleanup_worker", lambda: steps.append("stop_cleanup"))
         with TestClient(main.app) as client:
             assert demo_reset.coordinator is None and demo_gate.gate is None
             assert rate_limiter.limiter is None and demo_attribution.attribution is None
             assert set(client.get("/").json()) == {"name", "version", "docs"}
-        assert steps == ["start_scheduler", "stop_demo_jobs", "stop_scheduler"]
+        # Spec 005: the stop signal is chained and the cleanup worker runs in this mode too.
+        assert steps == [
+            "start_scheduler",
+            "wrap_signals",
+            "start_cleanup",
+            "stop_cleanup",
+            "stop_demo_jobs",
+            "stop_scheduler",
+        ]
 
 
 def test_seeding_before_the_catch_up_reset_keeps_an_adopted_visitor_history(
