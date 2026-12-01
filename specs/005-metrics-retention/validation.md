@@ -1,6 +1,6 @@
 # Validation - 005 Metrics retention
 
-**Verdict: IN PROGRESS.** T1 to T8 are done and the measurements pass. Pending: the PR's CI run, the merge, and the public demo's log after the deploy.
+**Verdict: IN PROGRESS.** T1 to T8 are done and the measurements pass. CI is green on PR #17. Pending: the merge and the public demo's log after the deploy.
 
 Branch `feature/005-metrics-retention`. Implementation commits:
 
@@ -35,7 +35,7 @@ Branch `feature/005-metrics-retention`. Implementation commits:
 | 4 | Start and end lines | PASS | `tests/test_retention_rules.py::TestLines` (exact text for each outcome, zero deleted, error type), `test_start_line_comes_before_the_first_delete`, `test_nothing_expired_is_one_delete_and_logs_zero` |
 | 5 | RNF-1 and RNF-2 measured | PASS | See below |
 | 6 | Concurrency on PostgreSQL | PASS | `test_cleanup_alongside_deletes_resets_and_checks`, 20 repetitions: no failure in the service deletion, the reset or the check inserts. The two-process skip is shown by `TestClaim`. |
-| 7 | API schema unchanged, CI green | PARTIAL | Snapshot unchanged locally. CI: pending (after the push). |
+| 7 | API schema unchanged, CI green | PASS | Snapshot unchanged. PR #17, CI run 46545465683: `lint`, `format`, `typecheck`, `test` and `migrations` all pass (the last includes `schema_check` and the postgres suite). |
 | 8 | Docs and the constitution | PASS | README Configuration and its retention notes, `docs/architecture.md` §13, the §12 trade-off and the §2 lifecycle; `.env.example`; the constitution exception (`e1370e5`); the 003c amendment note. |
 | 9 | Demo log after the merge | PENDING | Needs the deploy and a Render log excerpt from the owner. |
 
