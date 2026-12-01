@@ -57,7 +57,7 @@ Rules for every task:
     - `hours=8760` after a cleanup returning only stored checks, with a matching `total` (RF-16);
     - `schema_check` showing no differences, and all quality checks green.
 
-- [ ] **T5. The worker.** `app/workers/retention_worker.py` (plan §5). Tests first in `tests/test_retention_worker.py`. RF-3, RF-4, RF-7, RF-11, RF-12
+- [x] **T5. The worker.** `app/workers/retention_worker.py` (plan §5). Tests first in `tests/test_retention_worker.py`. RF-3, RF-4, RF-7, RF-11, RF-12
   - Done when the tests show:
     - `start_cleanup_worker` returning at once, with the first run on a daemon thread named `metrics-cleanup`;
     - the next run one interval after the previous one ended (fake wait);
