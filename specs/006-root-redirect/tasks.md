@@ -38,7 +38,7 @@ Rules for every task:
     - the documents mention `Vary: Accept`, and that `HEAD /` still answers 405;
     - all quality checks are green.
 
-- [ ] **T4. PR, deploy check and validation.**
+- [x] **T4. PR, deploy check and validation.**
   - **Owner:** OK to push and open the PR.
   - Get CI green. **Owner:** merge.
   - After the automatic deploy, run the plan §5 checks against the demo.
