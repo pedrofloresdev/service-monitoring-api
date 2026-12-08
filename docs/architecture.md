@@ -33,6 +33,7 @@ flowchart LR
 | Component | Location | Responsibility |
 |---|---|---|
 | API layer | `app/api/v1/` | Thin route handlers: validate input through schemas, run the URL safety check on create/update (§6), load or persist rows, keep the scheduler in sync with service CRUD, return response schemas. |
+| Root routes | `app/main.py` | `GET /health` (liveness) and `GET /` (API info). `GET /` redirects a browser to `/docs` (`app/services/negotiation.py`, spec 006) and gives everyone else the JSON. |
 | Schemas | `app/schemas/` | Pydantic models for every request and response (`ServiceCreate`, `ServiceUpdate`, `ServiceResponse`, `MetricsPage`, `SystemStatus`, ...). |
 | Business logic | `app/services/monitor.py` | Runs one HTTP check (`check_service`), runs a scheduled check end to end (`check_service_by_id`), counts recent consecutive failures (`get_consecutive_failures`). |
 | | `app/services/status.py` | Aggregates the status of all active services (`get_services_status`). |
@@ -402,6 +403,17 @@ While demo mode is on, `GET /` adds two fields, computed from memory only (it ne
 - `next_reset_at`: UTC, ISO 8601 to the second with `Z`, rounded up: the next slot when idle; the current time when a reset is due or running; the retry time when a retry is pending.
 
 With demo mode off neither field is present. `GET /` has no response schema (spec 000), so the API schema document is unchanged.
+
+### Browsers on `GET /` (spec 006)
+
+`GET /` first asks `prefers_html()` (`app/services/negotiation.py`, a pure function) whether the request's `Accept` headers prefer `text/html` to `application/json`:
+- Each type's quality comes from the most specific matching range (`text/html`, else `text/*`, else `*/*`; the same for `application/json`), and is 0 when nothing matches.
+- Among equally specific duplicates, the highest quality wins. Malformed ranges are dropped.
+- Several `Accept` headers are read together (`getlist`).
+
+If HTML wins strictly, the answer is `307` with `Location: /docs`, the same `DOCS_PATH` as the JSON's `docs` field. Otherwise the JSON above is returned. Both carry `Vary: Accept`.
+
+A tie (`*/*`, as curl and httpx send) gives the JSON, so `tools/live_checks smoke` and scripts are unaffected. `HEAD /` still answers 405, because FastAPI adds no HEAD to GET routes. The redirect counts toward the 003b rate limit like any request. `root()` has no docstring on purpose: FastAPI would publish it in the API schema document.
 
 ### Checks for deleted services (demo mode on and off)
 

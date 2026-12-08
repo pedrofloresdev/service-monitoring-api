@@ -403,7 +403,7 @@ class TestRootNotice:
         monkeypatch.setattr(config_module.settings, "DEMO_MODE", demo)
         monkeypatch.setattr(demo_reset, "coordinator", coordinator)
         monkeypatch.setattr(main, "utc_now", lambda: NOW)
-        return main.root()
+        return main.root_info()  # spec 006: the JSON part of GET /
 
     def test_idle(self, monkeypatch: pytest.MonkeyPatch) -> None:
         body = self._root(monkeypatch, self._coordinator(datetime(2026, 11, 28, tzinfo=UTC)))
