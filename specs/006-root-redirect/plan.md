@@ -1,5 +1,6 @@
 # Plan - 006 `GET /` for browsers
 
+Status: approved (2026-12-07)
 Spec: `specs/006-root-redirect/spec.md` (approved 2026-12-07, with change 1). No code is written in this phase.
 
 ## 0. Measured before deciding (2026-12-07)
