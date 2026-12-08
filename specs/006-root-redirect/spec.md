@@ -1,6 +1,6 @@
 # Spec 006 - `GET /` for browsers
 
-Status: approved (2026-12-07)
+Status: approved (2026-12-07; change 1 the same day: `HEAD /` stays as today)
 
 ## Context and goal
 
@@ -13,6 +13,7 @@ Goal: `GET /` serves both audiences:
 Owner decisions (2026-12-07):
 - **A redirect, not a page of our own.** The response is `307` to `/docs`.
 - **Only `GET /` changes.** It still has no response schema (spec 000), and the API schema document stays identical.
+- **`HEAD /` stays as today (change 1, 2026-12-07).** The plan measured that `HEAD /` already answers 405, because FastAPI doesn't add HEAD to GET routes. Only `GET /` changes.
 - **A spec of its own**, not an amendment to spec 000, whose goal was no behaviour change. In the roadmap, this spec takes number 006, and alerting, PostgreSQL test parity and API auth move to 007, 008 and 009.
 
 ## Users
@@ -36,9 +37,9 @@ Owner decisions (2026-12-07):
 
 ## Functional requirements
 
-- **RF-1:** WHEN a client sends `GET /` or `HEAD /`, and its `Accept` header prefers HTML, THE SYSTEM SHALL answer `307 Temporary Redirect` with `Location: /docs` and no JSON body.
-- **RF-2:** WHEN a client sends `GET /` or `HEAD /`, and its `Accept` header doesn't prefer HTML (including no header at all), THE SYSTEM SHALL return the current JSON document unchanged, including the demo-mode fields while demo mode is on.
-- **RF-3:** THE SYSTEM SHALL include `Vary: Accept` on both responses of `GET /` and `HEAD /`, so that caches keep them apart.
+- **RF-1:** WHEN a client sends `GET /`, and its `Accept` header prefers HTML, THE SYSTEM SHALL answer `307 Temporary Redirect` with `Location: /docs` and no JSON body.
+- **RF-2:** WHEN a client sends `GET /`, and its `Accept` header doesn't prefer HTML (including no header at all), THE SYSTEM SHALL return the current JSON document unchanged, including the demo-mode fields while demo mode is on.
+- **RF-3:** THE SYSTEM SHALL include `Vary: Accept` on both responses of `GET /`, so that caches keep them apart.
 - **RF-4:** IF the `Accept` header is malformed (an unparseable range, or a quality value that isn't a number from 0 to 1), THEN THE SYSTEM SHALL ignore the invalid ranges and decide with the rest. If nothing usable remains, it returns the JSON. It never answers 400 or 406.
 - **RF-5:** THE SYSTEM SHALL keep the API schema document identical. `GET /` keeps no response schema, and no route, parameter or documented response is added.
 - **RF-6:** THE SYSTEM SHALL document the behaviour in the README (where `GET /` is described) and in the architecture document.
@@ -66,8 +67,7 @@ Examples for RF-1 and RF-2:
 - **Case and parameters:** media types match case-insensitively (`Text/HTML`), and parameters other than `q` (`text/html;charset=utf-8`) don't affect matching. A range with `q=0` means "not acceptable".
 - **Several `Accept` headers:** they are combined as one comma-separated list, as HTTP defines.
 - **A query string** (`/?x=1`): it doesn't affect the decision, and the redirect goes to `/docs` without it.
-- **`HEAD /`:** decides the same way as `GET /`, with no body in either case.
-- **Other methods on `/`** (`POST`, `PUT` and so on): answer as today (405).
+- **Other methods on `/`**, including `HEAD`, `POST` and `PUT`: answer as today (405, `Allow: GET`).
 - **Demo mode, rate limits (spec 003b):**
   - the redirect counts toward the per-client limit like any other request, and so does the browser's follow-up request to `/docs`, so a browser landing on `/` makes one counted request more than before;
   - a rate-limited client gets the usual 429 before any redirect or JSON.
@@ -85,7 +85,7 @@ Examples for RF-1 and RF-2:
 ## Completion criteria
 
 1. **Pure rule:** tests for the rule, written first, cover every example in the table, case and parameters, `q=0`, several headers, malformed ranges and an empty header.
-2. **Redirect:** route tests show `307`, `Location: /docs` and `Vary: Accept` for a browser header, for `text/html` alone and for `HEAD`.
+2. **Redirect:** route tests show `307`, `Location: /docs` and `Vary: Accept` for a browser header and for `text/html` alone. A test shows `HEAD /` still answering 405.
 3. **JSON:** route tests show the unchanged JSON, also with `Vary: Accept`, for:
    - no header, `*/*`, `application/json`, a tie, a lower HTML quality, `image/png` and a malformed header;
    - demo mode, with the demo-mode fields present.
