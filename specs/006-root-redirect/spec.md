@@ -1,6 +1,6 @@
 # Spec 006 - `GET /` for browsers
 
-Status: approved (2026-12-07; change 1 the same day: `HEAD /` stays as today)
+Status: implemented (2026-12-07; change 1 the same day: `HEAD /` stays as today; evidence in `validation.md`)
 
 ## Context and goal
 
