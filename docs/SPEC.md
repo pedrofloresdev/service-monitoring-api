@@ -40,6 +40,7 @@ A small, reliable uptime monitor exposed as a REST API: register endpoints, chec
 - Implementation order for 003: 003a -> 003d -> 003c -> 003b. All four are needed before a public demo deployment.
 - `004-demo-deploy` - public demo deployment on free tiers (Neon PostgreSQL, trusted proxy hops = 1), automatic deploys after CI, README live-demo section.
 - `005-metrics-retention` - configurable retention/cleanup of old metrics.
-- `006-alerting` - notify (webhook) on UP->DOWN and DOWN->UP transitions.
-- `007-postgres-test-parity` - run the test suite against PostgreSQL in CI.
-- `008-api-auth` - API key protection for write endpoints.
+- `006-root-redirect` - `GET /` sends browsers (Accept prefers HTML) to `/docs` with a 307; other clients keep the JSON.
+- `007-alerting` - notify (webhook) on UP->DOWN and DOWN->UP transitions.
+- `008-postgres-test-parity` - run the test suite against PostgreSQL in CI.
+- `009-api-auth` - API key protection for write endpoints.
