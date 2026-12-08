@@ -41,3 +41,14 @@ PR #20, merged as `aeea936`.
 
 - The snapshot test caught a docstring on `root()`: FastAPI publishes it as the operation's description. It was replaced by a comment before the first commit of T2, and `AGENTS.md` records the rule.
 - The spec named `tests/test_demo_startup.py` for the demo-mode test. The tests live in `tests/test_root.py`, next to the other route tests.
+
+## `/sdd-validate` (2026-12-07)
+
+The reviewer re-ran every check (`pytest` 1243 passed, snapshot unchanged) and probed the demo. Verdict: **SPEC FULFILLED**. The parser survived about 30 adversarial inputs (very long headers, unicode, NUL, off-grammar `q` values, uppercase `Q=`, spaces around `/`) without raising.
+
+Non-blocking findings:
+1. `docs/architecture.md` §12 still called PostgreSQL test parity "roadmap spec 006". It is 008 after the renumbering. **Fixed** in this PR.
+2. Two `q` parameters in one range (`text/html;q=0.5;q=1`): the last wins. RFC 9110 leaves this open, and it never raises. **Accepted.**
+3. A quoted parameter containing a comma (`charset="a,b"`) is split inside the quotes. The fragment is dropped as invalid, and the decision is unaffected. **Accepted.**
+4. The demo-mode tests live in `tests/test_root.py`, not `tests/test_demo_startup.py` as the plan said. Coverage is equivalent, and this is already noted above. **Accepted.**
+
