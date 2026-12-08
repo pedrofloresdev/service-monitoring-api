@@ -3,8 +3,8 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
-from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, Request, Response
+from fastapi.responses import JSONResponse, RedirectResponse
 
 from app.api.v1 import PREFIX as V1_PREFIX
 from app.api.v1 import metrics, services, status
@@ -17,6 +17,7 @@ from app.services.demo_attribution import Attribution
 from app.services.demo_gate import DemoWriteGateMiddleware, WriteGate
 from app.services.demo_reset import ResetCoordinator, load_last_completed_slot
 from app.services.demo_seeding import seed_at_startup, validate_seed_urls
+from app.services.negotiation import prefers_html
 from app.services.rate_limiter import RateLimiter
 from app.services.rate_middleware import RateLimitMiddleware
 from app.services.url_safety import UnsafeDestinationError
@@ -107,9 +108,21 @@ app.include_router(status.router, prefix=V1_PREFIX)
 
 # response_model=None keeps the OpenAPI schema unchanged: without it FastAPI would
 # derive a response model from the return annotation.
+DOCS_PATH = "/docs"  # FastAPI's default docs_url; the JSON and the redirect share it
+
+
+# Spec 006: browsers go to the docs, everyone else gets the JSON. No docstring here: FastAPI
+# would publish it as the operation's description and change the API schema document.
 @app.get("/", tags=["root"], response_model=None)
-def root() -> dict[str, str]:
-    info = {"name": "Service Monitoring API", "version": "1.0.0", "docs": "/docs"}
+def root(request: Request, response: Response) -> dict[str, str] | RedirectResponse:
+    if prefers_html(request.headers.getlist("accept")):
+        return RedirectResponse(DOCS_PATH, status_code=307, headers={"Vary": "Accept"})
+    response.headers["Vary"] = "Accept"
+    return root_info()
+
+
+def root_info() -> dict[str, str]:
+    info = {"name": "Service Monitoring API", "version": "1.0.0", "docs": DOCS_PATH}
     coordinator = demo_reset.coordinator
     if settings.demo_mode and coordinator is not None:  # spec 003c RF-12, from memory only
         info.update(coordinator.notice(utc_now()))

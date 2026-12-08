@@ -22,7 +22,7 @@ Rules for every task:
 
     All quality checks are green.
 
-- [ ] **T2. The route.** Change `root()` in `app/main.py` (plan §3): inject `Request` and `Response`, add the `DOCS_PATH` constant, redirect when `prefers_html(request.headers.getlist("accept"))`, and set `Vary: Accept` on both paths. Tests first in `tests/test_root.py`, plus one demo-mode test in `tests/test_demo_startup.py`. RF-1, RF-2, RF-3, RF-5, RNF-1
+- [x] **T2. The route.** Change `root()` in `app/main.py` (plan §3): inject `Request` and `Response`, add the `DOCS_PATH` constant, redirect when `prefers_html(request.headers.getlist("accept"))`, and set `Vary: Accept` on both paths. Tests first in `tests/test_root.py` (the demo-mode tests live there too; the existing notice tests in `tests/test_demo_startup.py` now call `root_info()`, the JSON part, with unchanged assertions). RF-1, RF-2, RF-3, RF-5, RNF-1
   - Done when the tests failed first and pass after, showing:
     - **redirect:** `307`, `Location: /docs`, `Vary: Accept` and an empty body for a browser header and for `text/html`, and `/?x=1` redirecting to `/docs`;
     - **JSON:** the same three keys and `Vary: Accept` for no header, `*/*`, `application/json`, a tie, a lower HTML quality, `image/png` and a malformed header;
