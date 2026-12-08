@@ -169,7 +169,14 @@ A create or update that would give two services the same URL returns `409` (`"A 
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/health` | Liveness probe |
-| `GET` | `/` | API info |
+| `GET` | `/` | API info as JSON. A browser (an `Accept` header that prefers HTML) is redirected to `/docs` instead (spec 006) |
+
+`GET /` decides with the `Accept` quality values. A typical browser header prefers HTML and gets `307 Temporary Redirect` with `Location: /docs`. `curl`, httpx and other clients (`*/*`, `application/json`, no header) get the JSON. Both responses carry `Vary: Accept`. `HEAD /` answers 405, as before.
+
+```bash
+curl -s http://localhost:8000/                       # JSON
+curl -sI -H 'Accept: text/html' http://localhost:8000/  # 307, location: /docs
+```
 
 ---
 
@@ -357,7 +364,7 @@ Every visitor service and its checks are removed at fixed UTC slots: daily at 00
 - The first start of demo mode on a database, and a start after downtime across a slot, run one catch-up reset. A failed reset is retried every `DEMO_RESET_RETRY_MINUTES`.
 - A reset holds the database for under twice `DEMO_RESET_MAX_SECONDS`; in practice it takes well under a second.
 - During a reset, reads are served normally; writes wait up to `DEMO_RESET_WRITE_WAIT_SECONDS`, then get `503` with `Retry-After` (also at once when too many are waiting). A `503` still counts toward the rate limit of spec 003b.
-- `GET /` shows the notice and the next reset time:
+- `GET /` shows the notice and the next reset time (in the JSON that non-browser clients get; browsers are redirected to `/docs`, spec 006):
 
 ```json
 {"name": "Service Monitoring API", "version": "1.0.0", "docs": "/docs",

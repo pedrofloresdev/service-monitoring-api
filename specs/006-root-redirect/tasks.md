@@ -32,7 +32,7 @@ Rules for every task:
 
     The OpenAPI snapshot test and every existing test pass unchanged, and all quality checks are green.
 
-- [ ] **T3. Documentation.** Update `README.md` (where `GET /` is described), `docs/architecture.md` (§1 component line and next to the `GET /` notice in §9) and the `GET /` line in `AGENTS.md`. RF-6
+- [x] **T3. Documentation.** Update `README.md` (where `GET /` is described), `docs/architecture.md` (§1 component line and next to the `GET /` notice in §9) and the `GET /` line in `AGENTS.md`. RF-6
   - Done when:
     - each document says that a browser (an `Accept` that prefers HTML) is redirected to `/docs` with a 307, and that other clients get the JSON;
     - the documents mention `Vary: Accept`, and that `HEAD /` still answers 405;
