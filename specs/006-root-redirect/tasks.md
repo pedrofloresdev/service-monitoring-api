@@ -1,6 +1,6 @@
 # 006 - `GET /` for browsers: tasks
 
-Status: draft
+Status: approved (2026-12-07)
 Spec: `spec.md` (approved 2026-12-07, change 1) · Plan: `plan.md` (approved 2026-12-07)
 
 Rules for every task:
@@ -11,7 +11,7 @@ Rules for every task:
 
 ## Tasks
 
-- [ ] **T1. The pure rule, test first.** Write `tests/test_negotiation.py` first, then `app/services/negotiation.py`: `parse_accept`, `quality`, `prefers_html` (plan §2). RF-1, RF-2, RF-4, RNF-2
+- [x] **T1. The pure rule, test first.** Write `tests/test_negotiation.py` first, then `app/services/negotiation.py`: `parse_accept`, `quality`, `prefers_html` (plan §2). RF-1, RF-2, RF-4, RNF-2
   - Done when the tests failed first and pass after, covering:
     - every row of the spec's example table;
     - an empty list, an empty string, and only spaces or commas;
